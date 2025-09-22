@@ -46,4 +46,6 @@ dependencies {
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     implementation("com.google.ar:core:1.41.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
 }

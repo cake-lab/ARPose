@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The background layer: a semi-transparent border -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="16dp" />
+            <stroke android:width="2dp" android:color="#B3FFFFFF" />
+            <solid android:color="#33FFFFFF"/>
+        </shape>
+    </item>
+
+    <!-- The progress fill layer -->
+    <item android:id="@+id/progress_fill">
+        <scale android:scaleGravity="bottom" android:scaleHeight="100%">
+            <shape android:shape="rectangle">
+                <corners android:radius="16dp" />
+                <solid android:color="#E6FFFFFF" />
+            </shape>
+        </scale>
+    </item>
+</layer-list>
+
