@@ -4,7 +4,6 @@ import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import com.google.ar.core.Anchor
 import com.google.ar.core.Frame
-import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.harsh.arpose.rendering.BackgroundRenderer
 import com.harsh.arpose.rendering.CoordinateAxisRenderer
@@ -16,13 +15,11 @@ import javax.microedition.khronos.opengles.GL10
  */
 class ARCoreRenderer(
     private val session: Session,
-    private val onPoseUpdate: (Pose) -> Unit
+    private val onFrameUpdate: (Frame) -> Unit // Changed to pass the entire Frame
 ) : GLSurfaceView.Renderer {
 
     private val backgroundRenderer = BackgroundRenderer()
     var originAnchor: Anchor? = null
-
-    // This is now public (the 'private' keyword has been removed)
     val coordinateAxisRenderer = CoordinateAxisRenderer()
 
     private var hasSetTextureNames = false
@@ -55,11 +52,10 @@ class ARCoreRenderer(
         camera.getViewMatrix(viewMatrix, 0)
         camera.getProjectionMatrix(projectionMatrix, 0, 0.1f, 100.0f)
 
-        // Draw the coordinate axes if the origin has been set
         coordinateAxisRenderer.draw(originAnchor, viewMatrix, projectionMatrix)
 
-        // Pass the latest camera pose back to the MainActivity for logic processing
-        onPoseUpdate(camera.pose)
+        // Pass the entire, up-to-date frame back to the MainActivity
+        onFrameUpdate(frame)
     }
 }
 

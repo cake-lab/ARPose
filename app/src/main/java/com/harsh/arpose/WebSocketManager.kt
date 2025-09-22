@@ -15,9 +15,7 @@ class WebSocketManager(private val listener: StatusListener) {
 
     // The hard-coded address of your ROS2 WebSocket bridge
     companion object {
-//        private const val SERVER_URL = "ws://130.215.173.204:8765"
-          private const val SERVER_URL = "ws://192.168.1.81:8765"
-
+        private const val SERVER_URL = "ws://130.215.173.204:8765"
     }
 
     // Interface to send status updates back to the MainActivity
@@ -88,3 +86,4 @@ class WebSocketManager(private val listener: StatusListener) {
         }
     }
 }
+

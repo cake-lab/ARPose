@@ -43,4 +43,13 @@ object Quaternion {
 
         return floatArrayOf(rotatedX, rotatedY, rotatedZ)
     }
+
+    /**
+     * Calculates the inverse of a unit quaternion.
+     * For a unit quaternion, the inverse is its conjugate.
+     */
+    fun inverse(q: FloatArray): FloatArray {
+        return floatArrayOf(-q[0], -q[1], -q[2], q[3])
+    }
 }
+

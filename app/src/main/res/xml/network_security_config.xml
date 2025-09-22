@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+    This configuration allows the app to send unencrypted (cleartext) traffic,
+    but ONLY to the specified IP address. This is the modern, secure way to
+    enable communication with local or development servers that don't use SSL.
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="true">130.215.173.204</domain>
+    </domain-config>
+</network-security-config>

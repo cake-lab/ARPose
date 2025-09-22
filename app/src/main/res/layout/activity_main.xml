@@ -17,7 +17,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- A panel at the bottom to display data, with a glass style -->
+    <!-- A panel at the bottom to display data -->
     <LinearLayout
         android:id="@+id/pose_info_panel"
         android:layout_width="0dp"
@@ -94,25 +94,24 @@
 
     </FrameLayout>
 
-    <!-- New Reset Button - now an ImageButton -->
+    <!-- The Reset Button -->
     <ImageButton
         android:id="@+id/reset_button"
         android:layout_width="48dp"
         android:layout_height="48dp"
         android:layout_marginTop="16dp"
         android:layout_marginEnd="16dp"
+        android:background="@drawable/glass_panel_background"
         android:src="@drawable/ic_refresh"
-        android:background="@drawable/glass_circle_background"
-        android:padding="10dp"
-        android:scaleType="fitCenter"
+        android:contentDescription="Reset Origin"
         android:visibility="gone"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent"
         tools:visibility="visible"/>
 
-    <!-- New Connection Status Indicator -->
+    <!-- The Connection Status UI Group -->
     <LinearLayout
-        android:id="@+id/connection_status_panel"
+        android:id="@+id/connection_status_group"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="16dp"
@@ -123,15 +122,18 @@
         android:paddingEnd="16dp"
         android:paddingBottom="8dp"
         android:gravity="center_vertical"
+        android:orientation="horizontal"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
+        <!-- This is the colored dot -->
         <View
-            android:id="@+id/connection_status_dot"
-            android:layout_width="8dp"
-            android:layout_height="8dp"
-            android:background="@drawable/status_dot_disconnected"/>
+            android:id="@+id/status_indicator"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:background="@drawable/status_dot_selector" />
 
+        <!-- This is the text label -->
         <TextView
             android:id="@+id/tv_connection_status"
             android:layout_width="wrap_content"
@@ -141,7 +143,6 @@
             android:textSize="14sp"
             android:textStyle="bold"
             tools:text="Disconnected" />
-
     </LinearLayout>
 
 </androidx.constraintlayout.widget.ConstraintLayout>

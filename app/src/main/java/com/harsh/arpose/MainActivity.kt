@@ -4,25 +4,26 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.drawable.LayerDrawable
 import android.opengl.GLSurfaceView
-import androidx.appcompat.app.AppCompatActivity
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Frame
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.max
 
 class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
 
@@ -32,9 +33,9 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
     private lateinit var tvOrientation: TextView
     private lateinit var originOverlay: FrameLayout
     private lateinit var poseInfoPanel: LinearLayout
-    private lateinit var resetButton: ImageButton // Changed from Button
+    private lateinit var resetButton: ImageButton
     private lateinit var tvConnectionStatus: TextView
-    private lateinit var connectionStatusDot: View
+    private lateinit var statusIndicator: View
 
     // --- ARCore and Renderer ---
     private var arSession: Session? = null
@@ -55,6 +56,10 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
 
     companion object {
         private const val CAMERA_PERMISSION_CODE = 0
+        // Robot safety constraints
+        private const val MIN_ROBOT_XZ = 0.15f
+        private const val MAX_ROBOT_POSITION = 0.28f
+        private const val MAX_ROBOT_Y_ABS = 0.28f
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,9 +72,9 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
         tvOrientation = findViewById(R.id.tv_orientation)
         originOverlay = findViewById(R.id.origin_overlay)
         poseInfoPanel = findViewById(R.id.pose_info_panel)
-        resetButton = findViewById(R.id.reset_button) // Now an ImageButton
+        resetButton = findViewById(R.id.reset_button)
         tvConnectionStatus = findViewById(R.id.tv_connection_status)
-        connectionStatusDot = findViewById(R.id.connection_status_dot)
+        statusIndicator = findViewById(R.id.status_indicator)
         val originBox = findViewById<View>(R.id.origin_box)
         progressFillDrawable = originBox.background as LayerDrawable
 
@@ -79,8 +84,6 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
         glSurfaceView.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
 
         resetButton.setOnClickListener { resetOrigin() }
-
-        // Initialize the WebSocketManager
         webSocketManager = WebSocketManager(this)
     }
 
@@ -92,7 +95,6 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
         }
 
         if (arSession == null) {
-            // ARCore session creation logic...
             try {
                 val installStatus = ArCoreApk.getInstance().requestInstall(this, !installRequested)
                 if (installStatus == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
@@ -111,21 +113,21 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
             Toast.makeText(this, "Camera not available.", Toast.LENGTH_LONG).show(); arSession = null; return
         }
         glSurfaceView.onResume()
-        webSocketManager.start() // Start networking
+        webSocketManager.start()
     }
 
     override fun onPause() {
         super.onPause()
         glSurfaceView.onPause()
         arSession?.pause()
-        webSocketManager.stop() // Stop networking
+        webSocketManager.stop()
     }
 
     override fun onStatusUpdate(status: String) {
         runOnUiThread {
             tvConnectionStatus.text = status
-            val dotDrawable = if (status == "Connected") R.drawable.status_dot_connected else R.drawable.status_dot_disconnected
-            connectionStatusDot.background = ContextCompat.getDrawable(this, dotDrawable)
+            val isConnected = status == "Connected"
+            statusIndicator.isActivated = isConnected
         }
     }
 
@@ -142,29 +144,53 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
 
     private fun setupRenderer() {
         val session = arSession ?: return
-        arCoreRenderer = ARCoreRenderer(session) { cameraPose -> runOnUiThread { handleFrameUpdate(cameraPose) } }
+        arCoreRenderer = ARCoreRenderer(session) { frame -> runOnUiThread { handleFrameUpdate(frame) } }
         glSurfaceView.setRenderer(arCoreRenderer)
         glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
     }
 
-    private fun handleFrameUpdate(cameraPose: Pose) {
+    private fun handleFrameUpdate(frame: Frame) {
+        val cameraPose = frame.camera.pose
+
         if (isOriginSet) {
             originAnchor?.let { anchor ->
                 val relativePose = anchor.pose.inverse().compose(cameraPose)
-                val transformedTranslation = Quaternion.rotateVector(arToRosRotation, relativePose.translation)
-                val transformedRotation = Quaternion.multiply(arToRosRotation, relativePose.rotationQuaternion)
-                val transformedPose = Pose(transformedTranslation, transformedRotation)
-                updatePoseUi(transformedPose)
 
-                // Throttle sending to 30 Hz
+                // --- CORRECT TRANSFORMATION LOGIC ---
+                // 1. Transform the translation vector into the ROS coordinate frame.
+                val rosAlignedTranslation = Quaternion.rotateVector(arToRosRotation, relativePose.translation)
+
+                // 2. Transform the relative rotation from the ARCore frame to the ROS frame.
+                // This results in an identity quaternion at the origin, as requested.
+                val relativeRotationAR = relativePose.rotationQuaternion
+                val arToRosRotationInverse = Quaternion.inverse(arToRosRotation)
+                val tempRotation = Quaternion.multiply(arToRosRotation, relativeRotationAR)
+                val finalRotation = Quaternion.multiply(tempRotation, arToRosRotationInverse)
+                // --- END OF TRANSFORMATION LOGIC ---
+
+
+                // --- APPLY ROBOT SAFETY CONSTRAINTS ---
+                val cmdX = MIN_ROBOT_XZ + max(0f, rosAlignedTranslation[0])
+                val cmdY = rosAlignedTranslation[1] // Y is centered around 0
+                val cmdZ = MIN_ROBOT_XZ + max(0f, rosAlignedTranslation[2])
+
+                val finalX = cmdX.coerceAtMost(MAX_ROBOT_POSITION)
+                val finalY = cmdY.coerceIn(-MAX_ROBOT_Y_ABS, MAX_ROBOT_Y_ABS)
+                val finalZ = cmdZ.coerceAtMost(MAX_ROBOT_POSITION)
+
+                val finalTranslation = floatArrayOf(finalX, finalY, finalZ)
+                val finalPose = Pose(finalTranslation, finalRotation)
+                // --- END OF CONSTRAINTS ---
+
+                updatePoseUi(finalPose)
+
                 val currentTime = System.currentTimeMillis()
                 if (currentTime - lastSendTime > sendInterval) {
                     lastSendTime = currentTime
-                    sendPoseData(transformedPose)
+                    sendPoseData(finalPose, frame.timestamp)
                 }
             }
         } else {
-            // Origin setting logic...
             if (originSetStartTime == null) {
                 originSetStartTime = System.currentTimeMillis()
             }
@@ -182,28 +208,28 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
         }
     }
 
-    private fun sendPoseData(pose: Pose) {
+    private fun sendPoseData(pose: Pose, captureTimestampNanos: Long) {
         val t = pose.translation
         val q = pose.rotationQuaternion
 
-        // Create the JSON structure matching your Python script
         val positionJson = JSONObject().apply {
             put("x", t[0].toDouble())
             put("y", t[1].toDouble())
             put("z", t[2].toDouble())
+            put("qx", q[0].toDouble())
+            put("qy", q[1].toDouble())
+            put("qz", q[2].toDouble())
+            put("qw", q[3].toDouble())
         }
-        val orientationJson = JSONObject().apply {
-            put("x", q[0].toDouble())
-            put("y", q[1].toDouble())
-            put("z", q[2].toDouble())
-            put("w", q[3].toDouble())
-        }
-        val messageJson = JSONObject().apply {
+
+        val captureTimestampSecs = captureTimestampNanos / 1_000_000_000.0
+
+        val finalJson = JSONObject().apply {
             put("position", positionJson)
-            put("orientation", orientationJson)
-            put("timestamp", System.currentTimeMillis() / 1000.0)
+            put("capture_timestamp", captureTimestampSecs)
         }
-        webSocketManager.sendMessage(messageJson.toString())
+
+        webSocketManager.sendMessage(finalJson.toString())
     }
 
     private fun updatePoseUi(pose: Pose) {
@@ -215,9 +241,15 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == CAMERA_PERMISSION_CODE && !(results.isNotEmpty() && results[0] == PackageManager.PERMISSION_GRANTED)) {
-            Toast.makeText(this, "Camera permission is needed to run this application", Toast.LENGTH_LONG).show()
-            finish()
+        if (requestCode == CAMERA_PERMISSION_CODE) {
+            if (results.isEmpty() || results[0] != PackageManager.PERMISSION_GRANTED) {
+                Toast.makeText(
+                    this,
+                    "Camera permission is needed to run this application",
+                    Toast.LENGTH_LONG
+                ).show()
+                finish()
+            }
         }
     }
 
