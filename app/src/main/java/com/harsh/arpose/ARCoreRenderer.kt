@@ -1,61 +1,97 @@
 package com.harsh.arpose
 
-import android.opengl.GLES30
+import android.content.Context
+import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import com.google.ar.core.Anchor
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
-import com.harsh.arpose.rendering.BackgroundRenderer
-import com.harsh.arpose.rendering.CoordinateAxisRenderer
+import com.google.ar.core.TrackingState
+import com.google.ar.core.exceptions.NotYetAvailableException
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-/**
- * A class that handles the rendering of the ARCore camera feed and extracts pose data.
- */
 class ARCoreRenderer(
+    private val context: Context,
     private val session: Session,
-    private val onFrameUpdate: (Frame) -> Unit // Changed to pass the entire Frame
+    private val onFrameUpdate: (Frame) -> Unit
 ) : GLSurfaceView.Renderer {
 
     private val backgroundRenderer = BackgroundRenderer()
-    var originAnchor: Anchor? = null
-    val coordinateAxisRenderer = CoordinateAxisRenderer()
+    private val coordinateAxisRenderer = CoordinateAxisRenderer()
+    private val trajectoryRenderer = TrajectoryRenderer()
 
-    private var hasSetTextureNames = false
+    var originAnchor: Anchor? = null
+
+    // Thread-safe queue for trajectory points
+    private val pendingPoints = java.util.concurrent.ConcurrentLinkedQueue<FloatArray>()
+    private var shouldClearTrajectory = false
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
-        GLES30.glClearColor(0.1f, 0.1f, 0.1f, 1.0f)
-        backgroundRenderer.createOnGlThread()
-        coordinateAxisRenderer.createOnGlThread()
+        GLES20.glClearColor(0.1f, 0.1f, 0.1f, 1.0f)
+
+        backgroundRenderer.createOnGlThread(context)
+        coordinateAxisRenderer.createOnGlThread(context)
+        trajectoryRenderer.createOnGlThread(context)
+
+        // --- CRITICAL FIX: Tell ARCore which texture to write the camera feed to ---
+        session.setCameraTextureName(backgroundRenderer.getTextureId())
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-        GLES30.glViewport(0, 0, width, height)
+        GLES20.glViewport(0, 0, width, height)
         session.setDisplayGeometry(0, width, height)
     }
 
     override fun onDrawFrame(gl: GL10?) {
-        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT or GLES30.GL_DEPTH_BUFFER_BIT)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
-        if (!hasSetTextureNames) {
-            session.setCameraTextureNames(intArrayOf(backgroundRenderer.textureId))
-            hasSetTextureNames = true
+        try {
+            // This will now succeed because the texture name is set
+            val frame = session.update()
+            onFrameUpdate(frame)
+
+            backgroundRenderer.draw(frame)
+
+            val camera = frame.camera
+            val projectionMatrix = FloatArray(16)
+            camera.getProjectionMatrix(projectionMatrix, 0, 0.1f, 100.0f)
+            val viewMatrix = FloatArray(16)
+            camera.getViewMatrix(viewMatrix, 0)
+
+            // --- VISUALIZATION LOGIC ---
+
+            if (shouldClearTrajectory) {
+                trajectoryRenderer.clear()
+                shouldClearTrajectory = false
+            }
+            while (!pendingPoints.isEmpty()) {
+                val point = pendingPoints.poll()
+                if (point != null) {
+                    trajectoryRenderer.updateData(point[0], point[1], point[2])
+                }
+            }
+
+            trajectoryRenderer.draw(viewMatrix, projectionMatrix)
+
+            originAnchor?.let { anchor ->
+                if (anchor.trackingState == TrackingState.TRACKING) {
+                    val modelMatrix = FloatArray(16)
+                    anchor.pose.toMatrix(modelMatrix, 0)
+                    coordinateAxisRenderer.draw(viewMatrix, projectionMatrix, modelMatrix)
+                }
+            }
+
+        } catch (e: NotYetAvailableException) {
+            // Ignore
         }
+    }
 
-        val frame: Frame = session.update()
-        backgroundRenderer.draw(frame)
+    fun addTrajectoryPoint(x: Float, y: Float, z: Float) {
+        pendingPoints.add(floatArrayOf(x, y, z))
+    }
 
-        val camera = frame.camera
-        val viewMatrix = FloatArray(16)
-        val projectionMatrix = FloatArray(16)
-        camera.getViewMatrix(viewMatrix, 0)
-        camera.getProjectionMatrix(projectionMatrix, 0, 0.1f, 100.0f)
-
-        coordinateAxisRenderer.draw(originAnchor, viewMatrix, projectionMatrix)
-
-        // Pass the entire, up-to-date frame back to the MainActivity
-        onFrameUpdate(frame)
+    fun clearTrajectory() {
+        shouldClearTrajectory = true
     }
 }
-

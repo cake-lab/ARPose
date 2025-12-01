@@ -1,96 +1,108 @@
-package com.harsh.arpose.rendering
+package com.harsh.arpose
 
-import android.opengl.GLES30
-import com.google.ar.core.Anchor
-import com.google.ar.core.Pose
+import android.content.Context
+import android.opengl.GLES20
+import android.opengl.Matrix
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
-/**
- * This class handles the rendering of the 3D coordinate axes.
- * It now contains the final, hard-coded transformation for ROS compatibility.
- */
 class CoordinateAxisRenderer {
-
-    private var vertexBuffer: FloatBuffer? = null
     private var program = 0
-    private var positionAttrib = 0
-    private var modelViewProjectionUniform: Int = 0
-    private var colorUniform: Int = 0
+    private var positionParam = 0
+    private var colorParam = 0
+    private var mvpMatrixParam = 0
+    private var vertexBuffer: FloatBuffer? = null
+    private var colorBuffer: FloatBuffer? = null
 
-    // The final, empirically-derived transformation from ARCore to ROS.
-    private val arToRosPose = Pose.makeRotation(0.707f, 0f, -0.707f, 0f)
+    // X=Red, Y=Green, Z=Blue
+    private val VERTEX_DATA = floatArrayOf(
+        0.0f, 0.0f, 0.0f,  1.0f, 0.0f, 0.0f, // X axis
+        0.0f, 0.0f, 0.0f,  0.0f, 1.0f, 0.0f, // Y axis
+        0.0f, 0.0f, 0.0f,  0.0f, 0.0f, 1.0f  // Z axis
+    )
 
-    fun createOnGlThread() {
-        val vertexShader = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER)
-        GLES30.glShaderSource(vertexShader, VERTEX_SHADER)
-        GLES30.glCompileShader(vertexShader)
+    private val COLOR_DATA = floatArrayOf(
+        1.0f, 0.0f, 0.0f, 1.0f,  1.0f, 0.0f, 0.0f, 1.0f,
+        0.0f, 1.0f, 0.0f, 1.0f,  0.0f, 1.0f, 0.0f, 1.0f,
+        0.0f, 0.0f, 1.0f, 1.0f,  0.0f, 0.0f, 1.0f, 1.0f
+    )
 
-        val fragmentShader = GLES30.glCreateShader(GLES30.GL_FRAGMENT_SHADER)
-        GLES30.glShaderSource(fragmentShader, FRAGMENT_SHADER)
-        GLES30.glCompileShader(fragmentShader)
+    private val vertexShaderCode = """
+        uniform mat4 u_MVP;
+        attribute vec4 a_Position;
+        attribute vec4 a_Color;
+        varying vec4 v_Color;
+        void main() {
+            gl_Position = u_MVP * a_Position;
+            v_Color = a_Color;
+            gl_PointSize = 5.0;
+        }
+    """.trimIndent()
 
-        program = GLES30.glCreateProgram()
-        GLES30.glAttachShader(program, vertexShader)
-        GLES30.glAttachShader(program, fragmentShader)
-        GLES30.glLinkProgram(program)
-        GLES30.glUseProgram(program)
+    private val fragmentShaderCode = """
+        precision mediump float;
+        varying vec4 v_Color;
+        void main() {
+            gl_FragColor = v_Color;
+        }
+    """.trimIndent()
 
-        positionAttrib = GLES30.glGetAttribLocation(program, "a_Position")
-        colorUniform = GLES30.glGetUniformLocation(program, "u_Color")
-        modelViewProjectionUniform = GLES30.glGetUniformLocation(program, "u_ModelViewProjection")
+    fun createOnGlThread(context: Context) {
+        val vertexShader = loadShader(GLES20.GL_VERTEX_SHADER, vertexShaderCode)
+        val fragmentShader = loadShader(GLES20.GL_FRAGMENT_SHADER, fragmentShaderCode)
 
-        val bb = ByteBuffer.allocateDirect(AXIS_VERTICES.size * 4)
-        bb.order(ByteOrder.nativeOrder())
-        vertexBuffer = bb.asFloatBuffer()
-        vertexBuffer?.put(AXIS_VERTICES)
+        program = GLES20.glCreateProgram()
+        GLES20.glAttachShader(program, vertexShader)
+        GLES20.glAttachShader(program, fragmentShader)
+        GLES20.glLinkProgram(program)
+
+        positionParam = GLES20.glGetAttribLocation(program, "a_Position")
+        colorParam = GLES20.glGetAttribLocation(program, "a_Color")
+        mvpMatrixParam = GLES20.glGetUniformLocation(program, "u_MVP")
+
+        val bbVertices = ByteBuffer.allocateDirect(VERTEX_DATA.size * 4)
+        bbVertices.order(ByteOrder.nativeOrder())
+        vertexBuffer = bbVertices.asFloatBuffer()
+        vertexBuffer?.put(VERTEX_DATA)
         vertexBuffer?.position(0)
+
+        val bbColors = ByteBuffer.allocateDirect(COLOR_DATA.size * 4)
+        bbColors.order(ByteOrder.nativeOrder())
+        colorBuffer = bbColors.asFloatBuffer()
+        colorBuffer?.put(COLOR_DATA)
+        colorBuffer?.position(0)
     }
 
-    fun draw(anchor: Anchor?, viewMatrix: FloatArray, projectionMatrix: FloatArray) {
-        if (anchor == null) return
+    fun draw(viewMatrix: FloatArray, projectionMatrix: FloatArray, modelMatrix: FloatArray) {
+        if (vertexBuffer == null || colorBuffer == null) return
 
-        GLES30.glUseProgram(program)
-        GLES30.glEnableVertexAttribArray(positionAttrib)
-        GLES30.glVertexAttribPointer(positionAttrib, 3, GLES30.GL_FLOAT, false, 0, vertexBuffer)
+        GLES20.glUseProgram(program)
 
-        val transformedPose = anchor.pose.compose(arToRosPose)
-        val modelMatrix = FloatArray(16)
-        transformedPose.toMatrix(modelMatrix, 0)
+        val mvpMatrix = FloatArray(16)
+        val viewProjectionMatrix = FloatArray(16)
+        Matrix.multiplyMM(viewProjectionMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
+        Matrix.multiplyMM(mvpMatrix, 0, viewProjectionMatrix, 0, modelMatrix, 0)
 
-        val modelViewMatrix = FloatArray(16)
-        val modelViewProjectionMatrix = FloatArray(16)
-        android.opengl.Matrix.multiplyMM(modelViewMatrix, 0, viewMatrix, 0, modelMatrix, 0)
-        android.opengl.Matrix.multiplyMM(modelViewProjectionMatrix, 0, projectionMatrix, 0, modelViewMatrix, 0)
+        GLES20.glUniformMatrix4fv(mvpMatrixParam, 1, false, mvpMatrix, 0)
 
-        GLES30.glUniformMatrix4fv(modelViewProjectionUniform, 1, false, modelViewProjectionMatrix, 0)
+        GLES20.glVertexAttribPointer(positionParam, 3, GLES20.GL_FLOAT, false, 0, vertexBuffer)
+        GLES20.glVertexAttribPointer(colorParam, 4, GLES20.GL_FLOAT, false, 0, colorBuffer)
 
-        // Draw the axes with their respective colors
-        GLES30.glUniform4fv(colorUniform, 1, floatArrayOf(1.0f, 0.0f, 0.0f, 1.0f), 0)
-        GLES30.glLineWidth(5.0f)
-        GLES30.glDrawArrays(GLES30.GL_LINES, 0, 2) // X-Axis (Red)
+        GLES20.glEnableVertexAttribArray(positionParam)
+        GLES20.glEnableVertexAttribArray(colorParam)
 
-        GLES30.glUniform4fv(colorUniform, 1, floatArrayOf(0.0f, 1.0f, 0.0f, 1.0f), 0)
-        GLES30.glLineWidth(5.0f)
-        GLES30.glDrawArrays(GLES30.GL_LINES, 2, 2) // Y-Axis (Green)
+        GLES20.glLineWidth(5.0f)
+        GLES20.glDrawArrays(GLES20.GL_LINES, 0, 6)
 
-        GLES30.glUniform4fv(colorUniform, 1, floatArrayOf(0.0f, 0.0f, 1.0f, 1.0f), 0)
-        GLES30.glLineWidth(5.0f)
-        GLES30.glDrawArrays(GLES30.GL_LINES, 4, 2) // Z-Axis (Blue)
-
-        GLES30.glDisableVertexAttribArray(positionAttrib)
+        GLES20.glDisableVertexAttribArray(positionParam)
+        GLES20.glDisableVertexAttribArray(colorParam)
     }
 
-    companion object {
-        private const val AXIS_LENGTH = 0.1f // 10 cm long axes
-        private val AXIS_VERTICES = floatArrayOf(
-            0.0f, 0.0f, 0.0f, AXIS_LENGTH, 0.0f, 0.0f, // X-Axis
-            0.0f, 0.0f, 0.0f, 0.0f, AXIS_LENGTH, 0.0f, // Y-Axis
-            0.0f, 0.0f, 0.0f, 0.0f, 0.0f, AXIS_LENGTH  // Z-Axis
-        )
-        private const val VERTEX_SHADER = "uniform mat4 u_ModelViewProjection; attribute vec4 a_Position; void main() { gl_Position = u_ModelViewProjection * a_Position; }"
-        private const val FRAGMENT_SHADER = "precision mediump float; uniform vec4 u_Color; void main() { gl_FragColor = u_Color; }"
+    private fun loadShader(type: Int, shaderCode: String): Int {
+        return GLES20.glCreateShader(type).also { shader ->
+            GLES20.glShaderSource(shader, shaderCode)
+            GLES20.glCompileShader(shader)
+        }
     }
 }
-

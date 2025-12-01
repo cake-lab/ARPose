@@ -1,90 +1,311 @@
 package com.harsh.arpose
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
-import android.graphics.drawable.LayerDrawable
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputType
 import android.view.View
+import android.view.WindowManager
+import android.view.animation.AlphaAnimation
+import android.view.animation.Animation
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.preference.PreferenceManager
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Frame
-import com.google.ar.core.Pose
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
-import org.json.JSONObject
-import java.util.Locale
-import kotlin.math.max
+import android.graphics.drawable.LayerDrawable
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
-class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
+class MainActivity : AppCompatActivity() {
 
-    // --- UI Views ---
+    private lateinit var viewModel: MainViewModel
+
+    // UI Views
     private lateinit var glSurfaceView: GLSurfaceView
     private lateinit var tvPosition: TextView
     private lateinit var tvOrientation: TextView
     private lateinit var originOverlay: FrameLayout
     private lateinit var poseInfoPanel: LinearLayout
     private lateinit var resetButton: ImageButton
+    private lateinit var settingsButton: ImageButton
     private lateinit var tvConnectionStatus: TextView
     private lateinit var statusIndicator: View
+    private lateinit var warningOverlay: FrameLayout
+    private lateinit var warningText: TextView
+    private lateinit var warningIcon: ImageView
+    private lateinit var originPromptText: TextView
+    private lateinit var devModeSwitch: Switch
+    private lateinit var recordingIndicator: LinearLayout
+    private lateinit var progressFillDrawable: LayerDrawable
 
-    // --- ARCore and Renderer ---
+    // AR
     private var arSession: Session? = null
     private var installRequested = false
     private lateinit var arCoreRenderer: ARCoreRenderer
-
-    // --- WebSocket Manager ---
-    private lateinit var webSocketManager: WebSocketManager
-    private var lastSendTime: Long = 0
-    private val sendInterval: Long = 33 // Throttles sending to ~30 Hz (1000ms / 30)
-
-    // --- State Management ---
-    private var isOriginSet = false
-    private var originSetStartTime: Long? = null
     private var originAnchor: Anchor? = null
-    private lateinit var progressFillDrawable: LayerDrawable
-    private val arToRosRotation = floatArrayOf(0.707f, 0f, -0.707f, 0f)
+
+    // Logic Pause Flag (Prevents Freeze)
+    @Volatile
+    private var isLogicPaused = false
 
     companion object {
         private const val CAMERA_PERMISSION_CODE = 0
-        // Robot safety constraints
-        private const val MIN_ROBOT_XZ = 0.15f
-        private const val MAX_ROBOT_POSITION = 0.28f
-        private const val MAX_ROBOT_Y_ABS = 0.28f
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        // Find all views
+        val factory = MainViewModelFactory(applicationContext)
+        viewModel = ViewModelProvider(this, factory)[MainViewModel::class.java]
+
+        setupViews()
+        setupObservers()
+        setupListeners()
+    }
+
+    private fun setupViews() {
         glSurfaceView = findViewById(R.id.gl_surface_view)
         tvPosition = findViewById(R.id.tv_position)
         tvOrientation = findViewById(R.id.tv_orientation)
         originOverlay = findViewById(R.id.origin_overlay)
         poseInfoPanel = findViewById(R.id.pose_info_panel)
         resetButton = findViewById(R.id.reset_button)
+        settingsButton = findViewById(R.id.settings_button)
         tvConnectionStatus = findViewById(R.id.tv_connection_status)
         statusIndicator = findViewById(R.id.status_indicator)
+        warningOverlay = findViewById(R.id.warning_overlay)
+        warningText = findViewById(R.id.warning_text)
+        warningIcon = findViewById(R.id.warning_icon)
+        originPromptText = findViewById(R.id.origin_prompt_text)
+        devModeSwitch = findViewById(R.id.dev_mode_switch)
+        recordingIndicator = findViewById(R.id.recording_indicator)
+
         val originBox = findViewById<View>(R.id.origin_box)
         progressFillDrawable = originBox.background as LayerDrawable
 
-        // Setup GLSurfaceView
         glSurfaceView.preserveEGLContextOnPause = true
         glSurfaceView.setEGLContextClientVersion(3)
         glSurfaceView.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
 
-        resetButton.setOnClickListener { resetOrigin() }
-        webSocketManager = WebSocketManager(this)
+        val blink = AlphaAnimation(0.0f, 1.0f)
+        blink.duration = 500
+        blink.startOffset = 20
+        blink.repeatMode = Animation.REVERSE
+        blink.repeatCount = Animation.INFINITE
+        recordingIndicator.getChildAt(0).startAnimation(blink)
+    }
+
+    private fun setupObservers() {
+        lifecycleScope.launch {
+            viewModel.uiState.collectLatest { state -> updateUi(state) }
+        }
+    }
+
+    private fun setupListeners() {
+        // RESET BUTTON LOGIC
+        resetButton.setOnClickListener {
+            // 1. Detach from ARCore session
+            originAnchor?.detach()
+            originAnchor = null
+
+            // 2. Clear Visuals in Renderer
+            if (::arCoreRenderer.isInitialized) {
+                arCoreRenderer.originAnchor = null
+                arCoreRenderer.clearTrajectory()
+            }
+
+            // 3. Reset ViewModel State
+            viewModel.onResetClicked()
+        }
+
+        settingsButton.setOnClickListener { showSettingsMenu() }
+
+        devModeSwitch.setOnCheckedChangeListener { _, isChecked ->
+            viewModel.toggleDevMode(isChecked)
+            if (!isChecked) {
+                originAnchor?.detach()
+                originAnchor = null
+                if (::arCoreRenderer.isInitialized) {
+                    arCoreRenderer.originAnchor = null
+                    arCoreRenderer.clearTrajectory()
+                }
+            }
+        }
+    }
+
+    private fun showSettingsMenu() {
+        isLogicPaused = true
+
+        val options = arrayOf("Set Robot IP", "Select Robot Mode (Current: ${viewModel.uiState.value.currentRobot.label})")
+
+        AlertDialog.Builder(this)
+            .setTitle("Settings")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> showIpDialog()
+                    1 -> showRobotSelector()
+                }
+            }
+            .setOnDismissListener { isLogicPaused = false }
+            .show()
+    }
+
+    private fun showRobotSelector() {
+        val modes = RobotMode.values()
+        val names = modes.map { it.label }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Select Robot Workspace")
+            .setSingleChoiceItems(names, modes.indexOf(viewModel.uiState.value.currentRobot)) { dialog, which ->
+                viewModel.selectRobotMode(modes[which])
+                Toast.makeText(this, "Switched to ${modes[which].label}", Toast.LENGTH_SHORT).show()
+                dialog.dismiss()
+            }
+            .setOnDismissListener { isLogicPaused = false }
+            .show()
+    }
+
+    private fun showIpDialog() {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val currentIp = prefs.getString(WebSocketManager.KEY_ROBOT_IP, WebSocketManager.DEFAULT_IP)
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setText(currentIp)
+        }
+
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Robot IP")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                prefs.edit().putString(WebSocketManager.KEY_ROBOT_IP, input.text.toString().trim()).apply()
+                viewModel.onIpChanged()
+                isLogicPaused = false
+            }
+            .setNegativeButton("Cancel") { _, _ -> isLogicPaused = false }
+            .create()
+
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        dialog.show()
+
+        Handler(Looper.getMainLooper()).postDelayed({
+            input.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(input, InputMethodManager.SHOW_IMPLICIT)
+        }, 200)
+    }
+
+    private fun updateUi(state: UiState) {
+        tvConnectionStatus.text = state.connectionStatus
+        statusIndicator.isActivated = state.connectionStatus == "Connected" || state.isDevMode
+
+        tvPosition.text = state.poseText
+        tvOrientation.text = state.orientationText
+
+        progressFillDrawable.findDrawableByLayerId(R.id.progress_fill).level = state.originProgress
+
+        recordingIndicator.visibility = if (state.isRecording) View.VISIBLE else View.GONE
+
+        when (state.appState) {
+            AppState.WAITING_FOR_CONNECTION -> {
+                originOverlay.visibility = View.GONE
+                warningOverlay.visibility = View.VISIBLE
+                poseInfoPanel.visibility = View.GONE
+                warningText.text = "Waiting for Connection..."
+                devModeSwitch.visibility = View.VISIBLE
+                settingsButton.visibility = View.VISIBLE
+                resetButton.visibility = View.GONE // Nothing to reset yet
+            }
+            AppState.WAITING_FOR_STEADY -> {
+                originPromptText.text = "Aim at origin and hold steady"
+                originOverlay.visibility = View.VISIBLE
+                warningOverlay.visibility = View.GONE
+                poseInfoPanel.visibility = View.GONE
+                devModeSwitch.visibility = View.VISIBLE
+                settingsButton.visibility = View.VISIBLE
+                resetButton.visibility = View.VISIBLE // Allow canceling/resetting origin seek
+            }
+            AppState.SETTING_ORIGIN -> {
+                originPromptText.text = "Setting origin..."
+                originOverlay.visibility = View.VISIBLE
+                resetButton.visibility = View.VISIBLE
+            }
+            AppState.OPERATING -> {
+                originOverlay.visibility = View.GONE
+                warningOverlay.visibility = View.GONE
+                poseInfoPanel.visibility = View.VISIBLE
+                devModeSwitch.visibility = View.GONE
+                settingsButton.visibility = View.GONE
+                resetButton.visibility = View.VISIBLE // CRITICAL FIX: Explicitly visible
+            }
+            AppState.PAUSED_DISCONNECTED -> {
+                originOverlay.visibility = View.GONE
+                warningOverlay.visibility = View.VISIBLE
+                poseInfoPanel.visibility = View.GONE
+                warningText.text = "CONNECTION LOST"
+                settingsButton.visibility = View.VISIBLE
+                resetButton.visibility = View.VISIBLE // Allow full reset if connection fails
+            }
+            AppState.PAUSED_TRACKING_LOST -> {
+                originOverlay.visibility = View.GONE
+                warningOverlay.visibility = View.VISIBLE
+                poseInfoPanel.visibility = View.GONE
+                warningText.text = "TRACKING LOST"
+                resetButton.visibility = View.VISIBLE
+            }
+        }
+    }
+
+    private fun handleFrameUpdate(frame: Frame) {
+        if (isLogicPaused) return
+
+        val camera = frame.camera
+        if (camera.trackingState != TrackingState.TRACKING) {
+            viewModel.onTrackingLost()
+            return
+        }
+
+        if (viewModel.uiState.value.appState == AppState.OPERATING && originAnchor == null) {
+            originAnchor = arSession?.createAnchor(camera.pose)
+            arCoreRenderer.originAnchor = originAnchor
+        }
+
+        viewModel.processFrame(camera.pose, frame.timestamp, originAnchor?.pose)
+
+        if (viewModel.uiState.value.appState == AppState.OPERATING) {
+            // Draw World Position to verify VIO accuracy
+            arCoreRenderer.addTrajectoryPoint(camera.pose.tx(), camera.pose.ty(), camera.pose.tz())
+        }
+    }
+
+    private fun setupRenderer() {
+        val session = arSession ?: return
+        arCoreRenderer = ARCoreRenderer(this, session) { frame -> handleFrameUpdate(frame) }
+        glSurfaceView.setRenderer(arCoreRenderer)
+        glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
     }
 
     override fun onResume() {
@@ -93,7 +314,6 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_CODE)
             return
         }
-
         if (arSession == null) {
             try {
                 val installStatus = ArCoreApk.getInstance().requestInstall(this, !installRequested)
@@ -105,161 +325,28 @@ class MainActivity : AppCompatActivity(), WebSocketManager.StatusListener {
                 handleSessionCreationError(e); return
             }
         }
-
         try {
             arSession?.resume()
             setupRenderer()
         } catch (e: CameraNotAvailableException) {
-            Toast.makeText(this, "Camera not available.", Toast.LENGTH_LONG).show(); arSession = null; return
+            Toast.makeText(this, "Camera Error", Toast.LENGTH_LONG).show(); arSession = null; return
         }
         glSurfaceView.onResume()
-        webSocketManager.start()
+        viewModel.onIpChanged()
+
+        viewModel.onResume()
     }
 
     override fun onPause() {
         super.onPause()
         glSurfaceView.onPause()
         arSession?.pause()
-        webSocketManager.stop()
-    }
 
-    override fun onStatusUpdate(status: String) {
-        runOnUiThread {
-            tvConnectionStatus.text = status
-            val isConnected = status == "Connected"
-            statusIndicator.isActivated = isConnected
-        }
-    }
-
-    private fun resetOrigin() {
-        isOriginSet = false
-        originAnchor?.detach()
-        originAnchor = null
-        arCoreRenderer.originAnchor = null
-        originSetStartTime = null
-        originOverlay.visibility = View.VISIBLE
-        poseInfoPanel.visibility = View.GONE
-        resetButton.visibility = View.GONE
-    }
-
-    private fun setupRenderer() {
-        val session = arSession ?: return
-        arCoreRenderer = ARCoreRenderer(session) { frame -> runOnUiThread { handleFrameUpdate(frame) } }
-        glSurfaceView.setRenderer(arCoreRenderer)
-        glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
-    }
-
-    private fun handleFrameUpdate(frame: Frame) {
-        val cameraPose = frame.camera.pose
-
-        if (isOriginSet) {
-            originAnchor?.let { anchor ->
-                val relativePose = anchor.pose.inverse().compose(cameraPose)
-
-                // --- CORRECT TRANSFORMATION LOGIC ---
-                // 1. Transform the translation vector into the ROS coordinate frame.
-                val rosAlignedTranslation = Quaternion.rotateVector(arToRosRotation, relativePose.translation)
-
-                // 2. Transform the relative rotation from the ARCore frame to the ROS frame.
-                // This results in an identity quaternion at the origin, as requested.
-                val relativeRotationAR = relativePose.rotationQuaternion
-                val arToRosRotationInverse = Quaternion.inverse(arToRosRotation)
-                val tempRotation = Quaternion.multiply(arToRosRotation, relativeRotationAR)
-                val finalRotation = Quaternion.multiply(tempRotation, arToRosRotationInverse)
-                // --- END OF TRANSFORMATION LOGIC ---
-
-
-                // --- APPLY ROBOT SAFETY CONSTRAINTS ---
-                val cmdX = MIN_ROBOT_XZ + max(0f, rosAlignedTranslation[0])
-                val cmdY = rosAlignedTranslation[1] // Y is centered around 0
-                val cmdZ = MIN_ROBOT_XZ + max(0f, rosAlignedTranslation[2])
-
-                val finalX = cmdX.coerceAtMost(MAX_ROBOT_POSITION)
-                val finalY = cmdY.coerceIn(-MAX_ROBOT_Y_ABS, MAX_ROBOT_Y_ABS)
-                val finalZ = cmdZ.coerceAtMost(MAX_ROBOT_POSITION)
-
-                val finalTranslation = floatArrayOf(finalX, finalY, finalZ)
-                val finalPose = Pose(finalTranslation, finalRotation)
-                // --- END OF CONSTRAINTS ---
-
-                updatePoseUi(finalPose)
-
-                val currentTime = System.currentTimeMillis()
-                if (currentTime - lastSendTime > sendInterval) {
-                    lastSendTime = currentTime
-                    sendPoseData(finalPose, frame.timestamp)
-                }
-            }
-        } else {
-            if (originSetStartTime == null) {
-                originSetStartTime = System.currentTimeMillis()
-            }
-            val elapsedTime = System.currentTimeMillis() - originSetStartTime!!
-            val progress = (elapsedTime / 3000.0f).coerceIn(0.0f, 1.0f)
-            progressFillDrawable.findDrawableByLayerId(R.id.progress_fill).level = (progress * 10000).toInt()
-            if (progress >= 1.0f) {
-                originAnchor = arSession?.createAnchor(cameraPose)
-                isOriginSet = true
-                arCoreRenderer.originAnchor = originAnchor
-                originOverlay.visibility = View.GONE
-                poseInfoPanel.visibility = View.VISIBLE
-                resetButton.visibility = View.VISIBLE
-            }
-        }
-    }
-
-    private fun sendPoseData(pose: Pose, captureTimestampNanos: Long) {
-        val t = pose.translation
-        val q = pose.rotationQuaternion
-
-        val positionJson = JSONObject().apply {
-            put("x", t[0].toDouble())
-            put("y", t[1].toDouble())
-            put("z", t[2].toDouble())
-            put("qx", q[0].toDouble())
-            put("qy", q[1].toDouble())
-            put("qz", q[2].toDouble())
-            put("qw", q[3].toDouble())
-        }
-
-        val captureTimestampSecs = captureTimestampNanos / 1_000_000_000.0
-
-        val finalJson = JSONObject().apply {
-            put("position", positionJson)
-            put("capture_timestamp", captureTimestampSecs)
-        }
-
-        webSocketManager.sendMessage(finalJson.toString())
-    }
-
-    private fun updatePoseUi(pose: Pose) {
-        val t = pose.translation
-        val q = pose.rotationQuaternion
-        tvPosition.text = String.format(Locale.US, "Position (X, Y, Z): %.2f, %.2f, %.2f", t[0], t[1], t[2])
-        tvOrientation.text = String.format(Locale.US, "Orientation (X, Y, Z, W): %.2f, %.2f, %.2f, %.2f", q[0], q[1], q[2], q[3])
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, results)
-        if (requestCode == CAMERA_PERMISSION_CODE) {
-            if (results.isEmpty() || results[0] != PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(
-                    this,
-                    "Camera permission is needed to run this application",
-                    Toast.LENGTH_LONG
-                ).show()
-                finish()
-            }
-        }
+        viewModel.onPause()
     }
 
     private fun handleSessionCreationError(e: Exception) {
-        val message = when (e) {
-            is UnavailableUserDeclinedInstallationException -> "Please install ARCore"
-            else -> "Failed to create AR session: $e"
-        }
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        Toast.makeText(this, "AR Error: $e", Toast.LENGTH_LONG).show()
         finish()
     }
 }
-

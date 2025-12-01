@@ -1,134 +1,127 @@
-package com.harsh.arpose.rendering // Make sure this is inside the 'rendering' package
+package com.harsh.arpose
 
+import android.content.Context
 import android.opengl.GLES11Ext
-import android.opengl.GLES30
+import android.opengl.GLES20
 import com.google.ar.core.Frame
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
 
-/**
- * This class is a helper for rendering the AR camera background stream.
- * It contains boilerplate OpenGL code provided by Google's ARCore examples.
- * Its main job is to take the camera texture from ARCore and draw it
- * efficiently onto the full screen.
- */
 class BackgroundRenderer {
-    // Buffers for holding the geometry of a simple square (quad)
-    private var quadCoords: FloatBuffer? = null
-    private var quadTexCoords: FloatBuffer? = null
+    private var backgroundProgram = 0
+    private var textureId = -1
+    private var quadPositionParam = 0
+    private var quadTexCoordParam = 0
+    private var quadVertices: FloatBuffer? = null
+    private var quadTexCoord: FloatBuffer? = null
+    private var quadTexCoordTransformed: FloatBuffer? = null
 
-    // OpenGL program and attribute handles
-    private var quadProgram = 0
-    private var quadPositionAttrib = 0
-    private var quadTexCoordAttrib = 0
-    var textureId = -1
-        private set
+    private val vertexShaderCode = """
+        attribute vec4 a_Position;
+        attribute vec2 a_TexCoord;
+        varying vec2 v_TexCoord;
+        void main() {
+           gl_Position = a_Position;
+           v_TexCoord = a_TexCoord;
+        }
+    """.trimIndent()
 
-    /**
-     * Sets up the OpenGL resources for drawing the background.
-     * This must be called on the GL thread.
-     */
-    fun createOnGlThread() {
-        // Generate a texture name
+    private val fragmentShaderCode = """
+        #extension GL_OES_EGL_image_external : require
+        precision mediump float;
+        uniform samplerExternalOES u_Texture;
+        varying vec2 v_TexCoord;
+        void main() {
+            gl_FragColor = texture2D(u_Texture, v_TexCoord);
+        }
+    """.trimIndent()
+
+    private val QUAD_COORDS = floatArrayOf(
+        -1.0f, -1.0f, 0.0f,
+        -1.0f, +1.0f, 0.0f,
+        +1.0f, -1.0f, 0.0f,
+        +1.0f, +1.0f, 0.0f
+    )
+
+    private val QUAD_TEXCOORDS = floatArrayOf(
+        0.0f, 1.0f,
+        0.0f, 0.0f,
+        1.0f, 1.0f,
+        1.0f, 0.0f
+    )
+
+    fun createOnGlThread(context: Context) {
+        // Generate Texture
         val textures = IntArray(1)
-        GLES30.glGenTextures(1, textures, 0)
+        GLES20.glGenTextures(1, textures, 0)
         textureId = textures[0]
-        val textureTarget = GLES11Ext.GL_TEXTURE_EXTERNAL_OES
-        GLES30.glBindTexture(textureTarget, textureId)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST)
 
-        // Set texture parameters
-        GLES30.glTexParameteri(textureTarget, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(textureTarget, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
-        GLES30.glTexParameteri(textureTarget, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_NEAREST)
-        GLES30.glTexParameteri(textureTarget, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_NEAREST)
+        // Shaders
+        val vertexShader = loadShader(GLES20.GL_VERTEX_SHADER, vertexShaderCode)
+        val fragmentShader = loadShader(GLES20.GL_FRAGMENT_SHADER, fragmentShaderCode)
+        backgroundProgram = GLES20.glCreateProgram()
+        GLES20.glAttachShader(backgroundProgram, vertexShader)
+        GLES20.glAttachShader(backgroundProgram, fragmentShader)
+        GLES20.glLinkProgram(backgroundProgram)
 
-        // Compile shaders
-        val vertexShader = GLES30.glCreateShader(GLES30.GL_VERTEX_SHADER)
-        GLES30.glShaderSource(vertexShader, VERTEX_SHADER)
-        GLES30.glCompileShader(vertexShader)
+        quadPositionParam = GLES20.glGetAttribLocation(backgroundProgram, "a_Position")
+        quadTexCoordParam = GLES20.glGetAttribLocation(backgroundProgram, "a_TexCoord")
 
-        val fragmentShader = GLES30.glCreateShader(GLES30.GL_FRAGMENT_SHADER)
-        GLES30.glShaderSource(fragmentShader, FRAGMENT_SHADER)
-        GLES30.glCompileShader(fragmentShader)
+        // Buffers
+        val bbVertices = ByteBuffer.allocateDirect(QUAD_COORDS.size * 4)
+        bbVertices.order(ByteOrder.nativeOrder())
+        quadVertices = bbVertices.asFloatBuffer()
+        quadVertices?.put(QUAD_COORDS)
+        quadVertices?.position(0)
 
-        // Link shaders into a program
-        quadProgram = GLES30.glCreateProgram()
-        GLES30.glAttachShader(quadProgram, vertexShader)
-        GLES30.glAttachShader(quadProgram, fragmentShader)
-        GLES30.glLinkProgram(quadProgram)
-        GLES30.glUseProgram(quadProgram)
-
-        // Get attribute locations
-        quadPositionAttrib = GLES30.glGetAttribLocation(quadProgram, "a_Position")
-        quadTexCoordAttrib = GLES30.glGetAttribLocation(quadProgram, "a_TexCoord")
-
-        // Create buffers for the quad's vertices
-        val bbCoords = ByteBuffer.allocateDirect(QUAD_COORDS.size * 4)
-        bbCoords.order(ByteOrder.nativeOrder())
-        quadCoords = bbCoords.asFloatBuffer()
-        quadCoords?.put(QUAD_COORDS)
-        quadCoords?.position(0)
-
-        val bbTexCoords = ByteBuffer.allocateDirect(QUAD_TEX_COORDS_TRANSFORMED.size * 4)
+        val bbTexCoords = ByteBuffer.allocateDirect(QUAD_TEXCOORDS.size * 4)
         bbTexCoords.order(ByteOrder.nativeOrder())
-        quadTexCoords = bbTexCoords.asFloatBuffer()
-        quadTexCoords?.put(QUAD_TEX_COORDS_TRANSFORMED)
-        quadTexCoords?.position(0)
+        quadTexCoord = bbTexCoords.asFloatBuffer()
+        quadTexCoord?.put(QUAD_TEXCOORDS)
+        quadTexCoord?.position(0)
+
+        val bbTexCoordsTransformed = ByteBuffer.allocateDirect(QUAD_TEXCOORDS.size * 4)
+        bbTexCoordsTransformed.order(ByteOrder.nativeOrder())
+        quadTexCoordTransformed = bbTexCoordsTransformed.asFloatBuffer()
     }
 
-    /**
-     * Draws the AR background image. This must be called on the GL thread.
-     */
     fun draw(frame: Frame) {
         if (frame.hasDisplayGeometryChanged()) {
-            // *** THIS IS THE CORRECTED LINE ***
-            // The method requires two arguments: input and output.
-            // We pass the same buffer for both to perform the transformation in-place.
-            frame.transformDisplayUvCoords(quadTexCoords, quadTexCoords)
+            frame.transformDisplayUvCoords(quadTexCoord, quadTexCoordTransformed)
         }
 
-        GLES30.glDisable(GLES30.GL_DEPTH_TEST)
-        GLES30.glDepthMask(false)
-        GLES30.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-        GLES30.glUseProgram(quadProgram)
-        GLES30.glVertexAttribPointer(quadPositionAttrib, 2, GLES30.GL_FLOAT, false, 0, quadCoords)
-        GLES30.glVertexAttribPointer(quadTexCoordAttrib, 2, GLES30.GL_FLOAT, false, 0, quadTexCoords)
-        GLES30.glEnableVertexAttribArray(quadPositionAttrib)
-        GLES30.glEnableVertexAttribArray(quadTexCoordAttrib)
-        GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, 4)
-        GLES30.glDisableVertexAttribArray(quadPositionAttrib)
-        GLES30.glDisableVertexAttribArray(quadTexCoordAttrib)
-        GLES30.glDepthMask(true)
-        GLES30.glEnable(GLES30.GL_DEPTH_TEST)
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glDepthMask(false)
+
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+        GLES20.glUseProgram(backgroundProgram)
+
+        GLES20.glVertexAttribPointer(quadPositionParam, 3, GLES20.GL_FLOAT, false, 0, quadVertices)
+        GLES20.glVertexAttribPointer(quadTexCoordParam, 2, GLES20.GL_FLOAT, false, 0, quadTexCoordTransformed)
+
+        GLES20.glEnableVertexAttribArray(quadPositionParam)
+        GLES20.glEnableVertexAttribArray(quadTexCoordParam)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(quadPositionParam)
+        GLES20.glDisableVertexAttribArray(quadTexCoordParam)
+        GLES20.glDepthMask(true)
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
     }
 
-    // Companion object holds constants and shader code
-    companion object {
-        private val QUAD_COORDS = floatArrayOf(-1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f)
-        private val QUAD_TEX_COORDS_TRANSFORMED = floatArrayOf(0.0f, 1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, 0.0f)
+    fun getTextureId(): Int = textureId
 
-        // Vertex shader: positions the vertices of the quad
-        private const val VERTEX_SHADER = """
-            attribute vec4 a_Position;
-            attribute vec2 a_TexCoord;
-            varying vec2 v_TexCoord;
-            void main() {
-                v_TexCoord = a_TexCoord;
-                gl_Position = a_Position;
-            }
-        """
-
-        // Fragment shader: samples the camera texture and colors the quad
-        private const val FRAGMENT_SHADER = """
-            #extension GL_OES_EGL_image_external : require
-            precision mediump float;
-            varying vec2 v_TexCoord;
-            uniform samplerExternalOES sTexture;
-            void main() {
-                gl_FragColor = texture2D(sTexture, v_TexCoord);
-            }
-        """
+    private fun loadShader(type: Int, shaderCode: String): Int {
+        return GLES20.glCreateShader(type).also { shader ->
+            GLES20.glShaderSource(shader, shaderCode)
+            GLES20.glCompileShader(shader)
+        }
     }
 }
-

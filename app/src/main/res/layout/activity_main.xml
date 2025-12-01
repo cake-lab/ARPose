@@ -7,7 +7,7 @@
     android:layout_height="match_parent"
     tools:context=".MainActivity">
 
-    <!-- This will render the AR camera feed -->
+    <!-- 1. Camera Feed (Bottom Layer) -->
     <android.opengl.GLSurfaceView
         android:id="@+id/gl_surface_view"
         android:layout_width="0dp"
@@ -17,7 +17,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- A panel at the bottom to display data -->
+    <!-- 2. Data Panel -->
     <LinearLayout
         android:id="@+id/pose_info_panel"
         android:layout_width="0dp"
@@ -56,10 +56,9 @@
             android:shadowDy="1"
             android:shadowRadius="2"
             tools:text="Orientation (X, Y, Z, W): 0.00, 0.00, 0.00, 1.00" />
-
     </LinearLayout>
 
-    <!-- Instruction overlay for setting origin -->
+    <!-- 3. Origin Setting Overlay -->
     <FrameLayout
         android:id="@+id/origin_overlay"
         android:layout_width="0dp"
@@ -72,11 +71,12 @@
         app:layout_constraintTop_toTopOf="parent">
 
         <TextView
+            android:id="@+id/origin_prompt_text"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal|top"
             android:layout_marginTop="64dp"
-            android:text="@string/origin_prompt"
+            tools:text="Aim at origin and hold steady"
             android:textColor="@android:color/white"
             android:textSize="20sp"
             android:textStyle="bold"
@@ -91,25 +91,52 @@
             android:layout_height="150dp"
             android:layout_gravity="center"
             android:background="@drawable/origin_box_drawable" />
-
     </FrameLayout>
 
-    <!-- The Reset Button -->
-    <ImageButton
-        android:id="@+id/reset_button"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:layout_marginTop="16dp"
-        android:layout_marginEnd="16dp"
-        android:background="@drawable/glass_panel_background"
-        android:src="@drawable/ic_refresh"
-        android:contentDescription="@string/reset_button_description"
+    <!-- 4. Warning Overlay (Red Screen) -->
+    <FrameLayout
+        android:id="@+id/warning_overlay"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="#DD880000"
         android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        tools:visibility="visible"/>
+        tools:visibility="visible">
 
-    <!-- The Connection Status UI Group -->
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/warning_icon"
+                android:layout_width="64dp"
+                android:layout_height="64dp"
+                android:src="@drawable/ic_warning"
+                app:tint="@android:color/white" />
+
+            <TextView
+                android:id="@+id/warning_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:textColor="@android:color/white"
+                android:textSize="22sp"
+                android:textStyle="bold"
+                android:shadowColor="#000000"
+                android:shadowDx="1"
+                android:shadowDy="1"
+                android:shadowRadius="3"
+                tools:text="DISCONNECTED" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <!-- 5. Connection Status (Top Left) -->
     <LinearLayout
         android:id="@+id/connection_status_group"
         android:layout_width="wrap_content"
@@ -123,6 +150,7 @@
         android:paddingBottom="8dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
+        android:elevation="20dp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent">
 
@@ -143,5 +171,85 @@
             tools:text="Disconnected" />
     </LinearLayout>
 
-</androidx.constraintlayout.widget.ConstraintLayout>
+    <!-- 6. Recording Indicator (Top Right) -->
+    <LinearLayout
+        android:id="@+id/recording_indicator"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/glass_panel_background"
+        android:padding="8dp"
+        android:gravity="center_vertical"
+        android:visibility="gone"
+        android:elevation="20dp"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintEnd_toStartOf="@id/settings_button"
+        tools:visibility="visible">
 
+        <View
+            android:layout_width="12dp"
+            android:layout_height="12dp"
+            android:background="@drawable/status_dot_selector"
+            android:state_activated="false" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="REC"
+            android:textColor="#FF4444"
+            android:textStyle="bold"
+            android:layout_marginStart="6dp"/>
+    </LinearLayout>
+
+    <!-- 7. SETTINGS BUTTON (Top Right) -->
+    <!-- Added Elevation 20dp to stay above overlays -->
+    <ImageButton
+        android:id="@+id/settings_button"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/glass_panel_background"
+        android:src="@android:drawable/ic_menu_manage"
+        android:contentDescription="Settings"
+        android:visibility="visible"
+        android:elevation="20dp"
+        app:layout_constraintEnd_toStartOf="@id/reset_button"
+        app:layout_constraintTop_toTopOf="parent"
+        tools:visibility="visible"/>
+
+    <!-- 8. RESET BUTTON (Top Right) -->
+    <!-- Added Elevation 20dp -->
+    <ImageButton
+        android:id="@+id/reset_button"
+        android:layout_width="48dp"
+        android:layout_height="48dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="16dp"
+        android:background="@drawable/glass_panel_background"
+        android:src="@drawable/ic_refresh"
+        android:contentDescription="@string/reset_button_description"
+        android:visibility="gone"
+        android:elevation="20dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        tools:visibility="visible"/>
+
+    <!-- 9. DEV MODE TOGGLE (Top Left, Below Status) -->
+    <Switch
+        android:id="@+id/dev_mode_switch"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Dev Mode"
+        android:textColor="@android:color/white"
+        android:textSize="16sp"
+        android:textStyle="bold"
+        android:layout_marginTop="16dp"
+        android:layout_marginStart="16dp"
+        android:elevation="20dp"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/connection_status_group"
+        android:visibility="visible" />
+
+</androidx.constraintlayout.widget.ConstraintLayout>
