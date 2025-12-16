@@ -30,6 +30,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.preference.PreferenceManager
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Config
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
@@ -237,7 +238,7 @@ class MainActivity : AppCompatActivity() {
                 warningText.text = "Waiting for Connection..."
                 devModeSwitch.visibility = View.VISIBLE
                 settingsButton.visibility = View.VISIBLE
-                resetButton.visibility = View.GONE // Nothing to reset yet
+                resetButton.visibility = View.GONE
             }
             AppState.WAITING_FOR_STEADY -> {
                 originPromptText.text = "Aim at origin and hold steady"
@@ -246,7 +247,7 @@ class MainActivity : AppCompatActivity() {
                 poseInfoPanel.visibility = View.GONE
                 devModeSwitch.visibility = View.VISIBLE
                 settingsButton.visibility = View.VISIBLE
-                resetButton.visibility = View.VISIBLE // Allow canceling/resetting origin seek
+                resetButton.visibility = View.VISIBLE
             }
             AppState.SETTING_ORIGIN -> {
                 originPromptText.text = "Setting origin..."
@@ -259,7 +260,7 @@ class MainActivity : AppCompatActivity() {
                 poseInfoPanel.visibility = View.VISIBLE
                 devModeSwitch.visibility = View.GONE
                 settingsButton.visibility = View.GONE
-                resetButton.visibility = View.VISIBLE // CRITICAL FIX: Explicitly visible
+                resetButton.visibility = View.VISIBLE
             }
             AppState.PAUSED_DISCONNECTED -> {
                 originOverlay.visibility = View.GONE
@@ -267,7 +268,7 @@ class MainActivity : AppCompatActivity() {
                 poseInfoPanel.visibility = View.GONE
                 warningText.text = "CONNECTION LOST"
                 settingsButton.visibility = View.VISIBLE
-                resetButton.visibility = View.VISIBLE // Allow full reset if connection fails
+                resetButton.visibility = View.VISIBLE
             }
             AppState.PAUSED_TRACKING_LOST -> {
                 originOverlay.visibility = View.GONE
@@ -308,6 +309,18 @@ class MainActivity : AppCompatActivity() {
         glSurfaceView.renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
     }
 
+    // --- New: Configure Session for Robustness ---
+    private fun configureSession() {
+        arSession?.let { session ->
+            val config = Config(session)
+            // CRITICAL FOR PIXEL 2 VIO:
+            config.focusMode = Config.FocusMode.AUTO
+            config.updateMode = Config.UpdateMode.LATEST_CAMERA_IMAGE
+            config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+            session.configure(config)
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -321,6 +334,7 @@ class MainActivity : AppCompatActivity() {
                     installRequested = true; return
                 }
                 arSession = Session(this)
+                configureSession() // <--- Apply VIO Fixes
             } catch (e: Exception) {
                 handleSessionCreationError(e); return
             }
