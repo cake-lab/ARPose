@@ -1,0 +1,185 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#121212"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Settings"
+            android:textColor="#FFFFFF"
+            android:textSize="28sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="24dp"/>
+
+        <!-- NETWORK SECTION -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Communication"
+            android:textColor="#AAAAAA"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="16dp">
+
+            <EditText
+                android:id="@+id/et_ip"
+                android:layout_width="0dp"
+                android:layout_weight="3"
+                android:layout_height="wrap_content"
+                android:hint="IP Address"
+                android:inputType="textUri"
+                android:text="192.168.1.55"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#666666"/>
+
+            <EditText
+                android:id="@+id/et_port"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="wrap_content"
+                android:hint="Port"
+                android:inputType="number"
+                android:text="8765"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#666666"
+                android:layout_marginStart="8dp"/>
+        </LinearLayout>
+
+        <!-- ROBOT PROFILE -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Robot Profile &amp; Safety Limits"
+            android:textColor="#AAAAAA"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp"/>
+
+        <Spinner
+            android:id="@+id/spinner_robot_mode"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:background="#333333"
+            android:minHeight="48dp"
+            android:layout_marginBottom="12dp"/>
+
+        <!-- Limits Grid -->
+        <GridLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:columnCount="3"
+            android:layout_marginBottom="24dp">
+
+            <TextView android:text="Axis" android:textColor="#888" android:padding="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <TextView android:text="Min (m)" android:textColor="#888" android:padding="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <TextView android:text="Max (m)" android:textColor="#888" android:padding="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+
+            <TextView android:text="X" android:textColor="#FFF" android:padding="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_min_x" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_width="100dp" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_max_x" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_width="100dp" android:layout_height="wrap_content"/>
+
+            <TextView android:text="Y" android:textColor="#FFF" android:padding="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_min_y" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_width="100dp" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_max_y" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_width="100dp" android:layout_height="wrap_content"/>
+
+            <TextView android:text="Z" android:textColor="#FFF" android:padding="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_min_z" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_width="100dp" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_max_z" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_width="100dp" android:layout_height="wrap_content"/>
+        </GridLayout>
+
+        <!-- CONTROL MAPPING -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Control Mapping"
+            android:textColor="#AAAAAA"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="12dp">
+            <TextView android:text="Motion Scale:" android:textColor="#FFF" android:layout_marginEnd="8dp"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"/>
+            <EditText android:id="@+id/et_scale" android:text="1.0" android:inputType="numberDecimal" android:textColor="#FFF"
+                android:layout_width="80dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="8dp">
+            <TextView android:text="Output X =" android:textColor="#FFF" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+            <Spinner android:id="@+id/spin_map_x" android:background="#333333" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/cb_inv_x" android:text="Invert" android:textColor="#FFF" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="8dp">
+            <TextView android:text="Output Y =" android:textColor="#FFF" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+            <Spinner android:id="@+id/spin_map_y" android:background="#333333" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/cb_inv_y" android:text="Invert" android:textColor="#FFF" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="24dp">
+            <TextView android:text="Output Z =" android:textColor="#FFF" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+            <Spinner android:id="@+id/spin_map_z" android:background="#333333" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+            <CheckBox android:id="@+id/cb_inv_z" android:text="Invert" android:textColor="#FFF" android:layout_weight="1"
+                android:layout_width="0dp" android:layout_height="wrap_content"/>
+        </LinearLayout>
+
+        <!-- SAVE BUTTON -->
+        <Button
+            android:id="@+id/btn_save"
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:text="SAVE &amp; APPLY"
+            android:backgroundTint="#00AA00"
+            android:textStyle="bold"
+            android:textSize="18sp"/>
+
+    </LinearLayout>
+</ScrollView>

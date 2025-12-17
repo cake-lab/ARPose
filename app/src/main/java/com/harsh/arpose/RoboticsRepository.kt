@@ -15,25 +15,25 @@ class RoboticsRepository(context: Context) {
     private val webSocketManager = WebSocketManager(context)
     private val motionLogger = MotionLogger(context)
 
-    // Optimized: Single persistent background thread for data processing
     private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Performance: Reusable StringBuilder
     private val jsonBuilder = StringBuilder(512)
 
-    // Queue for incoming frames (Capacity 60 to handle slight jitter without blocking)
-    private val poseChannel = Channel<PoseData>(capacity = 60)
+    // Optimization: Use CONFLATED channel.
+    // This automatically drops old frames if the consumer (network) is slow.
+    // Prevents backpressure buildup and reduces lag.
+    private val poseChannel = Channel<PoseData>(Channel.CONFLATED)
 
     private data class PoseData(
         val pose: Pose,
         val timestampNs: Long,
-        val shouldSendNetwork: Boolean
+        val shouldSendNetwork: Boolean,
+        val gripper: Float
     )
 
     val connectionState: StateFlow<String> = webSocketManager.connectionState
 
     init {
-        // Start the single worker implementation
         repoScope.launch {
             for (data in poseChannel) {
                 processPose(data)
@@ -48,14 +48,10 @@ class RoboticsRepository(context: Context) {
     fun startLogging() = motionLogger.startSession()
     fun stopLogging() = motionLogger.stopSession()
 
-    // 1. Fast Entry Point (Called from AR Thread)
-    fun sendAndLogPose(pose: Pose, timestampNs: Long, shouldSendNetwork: Boolean) {
-        // Non-blocking trySend. If buffer is full (rare), we drop the frame (conflation)
-        // to preserve system stability and prevent lag.
-        poseChannel.trySend(PoseData(pose, timestampNs, shouldSendNetwork))
+    fun sendAndLogPose(pose: Pose, timestampNs: Long, shouldSendNetwork: Boolean, gripper: Float = 0.0f) {
+        poseChannel.trySend(PoseData(pose, timestampNs, shouldSendNetwork, gripper))
     }
 
-    // 2. Heavy Processing (Runs linearly on IO thread)
     private fun processPose(data: PoseData) {
         motionLogger.logFrame(data.timestampNs, data.pose)
 
@@ -64,8 +60,7 @@ class RoboticsRepository(context: Context) {
             val q = data.pose.rotationQuaternion
             val timeSec = data.timestampNs / 1_000_000_000.0
 
-            // Zero-Allocation JSON construction
-            // No synchronization needed here as this coroutine is sequential
+            // Zero-Allocation JSON
             jsonBuilder.setLength(0)
             jsonBuilder.append("{\"position\":{\"x\":")
             jsonBuilder.append(String.format(Locale.US, "%.4f", t[0]))
@@ -81,7 +76,9 @@ class RoboticsRepository(context: Context) {
             jsonBuilder.append(String.format(Locale.US, "%.4f", q[2]))
             jsonBuilder.append(",\"qw\":")
             jsonBuilder.append(String.format(Locale.US, "%.4f", q[3]))
-            jsonBuilder.append("},\"capture_timestamp\":")
+            jsonBuilder.append("},\"gripper\":")
+            jsonBuilder.append(String.format(Locale.US, "%.2f", data.gripper))
+            jsonBuilder.append(",\"capture_timestamp\":")
             jsonBuilder.append(String.format(Locale.US, "%.6f", timeSec))
             jsonBuilder.append("}")
 

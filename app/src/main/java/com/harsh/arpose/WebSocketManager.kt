@@ -19,7 +19,6 @@ import java.util.concurrent.TimeUnit
 
 class WebSocketManager(private val context: Context) {
 
-    // Modern State Management: No more callbacks
     private val _connectionState = MutableStateFlow("Disconnected")
     val connectionState: StateFlow<String> = _connectionState.asStateFlow()
 
@@ -29,14 +28,7 @@ class WebSocketManager(private val context: Context) {
         .connectTimeout(3000, TimeUnit.MILLISECONDS)
         .build()
 
-    // Internal scope for socket operations to avoid blocking callers
     private val socketScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-
-    companion object {
-        const val KEY_ROBOT_IP = "robot_ip_address"
-        const val DEFAULT_IP = "192.168.1.55"
-        const val PORT = "8765"
-    }
 
     fun start() {
         if (webSocket != null) return
@@ -59,7 +51,6 @@ class WebSocketManager(private val context: Context) {
     }
 
     fun sendMessage(message: String) {
-        // Fire and forget on IO thread
         socketScope.launch {
             if (webSocket != null) {
                 webSocket?.send(message)
@@ -91,7 +82,8 @@ class WebSocketManager(private val context: Context) {
 
     private fun determineUrl(): String {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
-        val savedIp = prefs.getString(KEY_ROBOT_IP, DEFAULT_IP) ?: DEFAULT_IP
-        return "ws://$savedIp:$PORT"
+        val ip = prefs.getString(AppConfig.KEY_ROBOT_IP, "192.168.1.55") ?: "192.168.1.55"
+        val port = prefs.getString(AppConfig.KEY_ROBOT_PORT, "8765") ?: "8765"
+        return "ws://$ip:$port"
     }
 }

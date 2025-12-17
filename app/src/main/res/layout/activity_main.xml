@@ -7,7 +7,6 @@
     android:layout_height="match_parent"
     tools:context=".MainActivity">
 
-    <!-- 1. Camera Feed (Bottom Layer) -->
     <android.opengl.GLSurfaceView
         android:id="@+id/gl_surface_view"
         android:layout_width="0dp"
@@ -17,7 +16,6 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
-    <!-- 2. Data Panel -->
     <LinearLayout
         android:id="@+id/pose_info_panel"
         android:layout_width="0dp"
@@ -27,7 +25,7 @@
         android:padding="16dp"
         android:layout_margin="16dp"
         android:visibility="gone"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@+id/piper_controls_panel"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         tools:visibility="visible">
@@ -58,13 +56,82 @@
             tools:text="Orientation (X, Y, Z, W): 0.00, 0.00, 0.00, 1.00" />
     </LinearLayout>
 
-    <!-- 3. Origin Setting Overlay -->
+    <LinearLayout
+        android:id="@+id/piper_controls_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:background="#AA000000"
+        android:padding="16dp"
+        android:visibility="gone"
+        android:elevation="20dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        tools:visibility="visible">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="horizontal"
+            android:layout_marginBottom="12dp">
+            <ToggleButton
+                android:id="@+id/toggle_position"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:textOn="Pos: ON"
+                android:textOff="Pos: OFF"
+                android:textSize="12sp"
+                android:checked="true"
+                android:layout_marginEnd="16dp"/>
+            <ToggleButton
+                android:id="@+id/toggle_orientation"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:textOn="Rot: ON"
+                android:textOff="Rot: OFF"
+                android:textSize="12sp"
+                android:checked="true"/>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:layout_marginBottom="12dp">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="Gripper:"
+                android:textColor="@android:color/white"
+                android:textStyle="bold"
+                android:layout_marginEnd="8dp"/>
+            <SeekBar
+                android:id="@+id/gripper_seekbar"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:max="100"
+                android:progress="0"/>
+        </LinearLayout>
+
+        <Button
+            android:id="@+id/clutch_button"
+            android:layout_width="match_parent"
+            android:layout_height="60dp"
+            android:text="HOLD TO MOVE (CLUTCH)"
+            android:textSize="18sp"
+            android:textStyle="bold"
+            android:backgroundTint="#FF4444"
+            android:textColor="@android:color/white"/>
+    </LinearLayout>
+
     <FrameLayout
         android:id="@+id/origin_overlay"
         android:layout_width="0dp"
         android:layout_height="0dp"
         android:background="#99000000"
-        android:visibility="visible"
+        android:visibility="gone"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
@@ -93,7 +160,49 @@
             android:background="@drawable/origin_box_drawable" />
     </FrameLayout>
 
-    <!-- 4. Warning Overlay (Red Screen) -->
+    <!-- ROBOT SELECTION OVERLAY -->
+    <LinearLayout
+        android:id="@+id/robot_selection_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#DD000000"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:visibility="visible"
+        android:elevation="30dp"
+        android:clickable="true"
+        android:focusable="true">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Select Robot System"
+            android:textColor="@android:color/white"
+            android:textSize="24sp"
+            android:textStyle="bold"
+            android:layout_marginBottom="32dp"/>
+
+        <Button
+            android:id="@+id/btn_select_omx"
+            android:layout_width="250dp"
+            android:layout_height="60dp"
+            android:text="OMX Arm"
+            android:layout_marginBottom="16dp"/>
+
+        <Button
+            android:id="@+id/btn_select_piper"
+            android:layout_width="250dp"
+            android:layout_height="60dp"
+            android:text="PiPER Arm"
+            android:layout_marginBottom="16dp"/>
+
+        <Button
+            android:id="@+id/btn_select_mobile"
+            android:layout_width="250dp"
+            android:layout_height="60dp"
+            android:text="Mobile Manipulator"/>
+    </LinearLayout>
+
     <FrameLayout
         android:id="@+id/warning_overlay"
         android:layout_width="0dp"
@@ -136,7 +245,6 @@
         </LinearLayout>
     </FrameLayout>
 
-    <!-- 5. Connection Status (Top Left) -->
     <LinearLayout
         android:id="@+id/connection_status_group"
         android:layout_width="wrap_content"
@@ -171,7 +279,6 @@
             tools:text="Disconnected" />
     </LinearLayout>
 
-    <!-- 6. Recording Indicator (Top Right) -->
     <LinearLayout
         android:id="@+id/recording_indicator"
         android:layout_width="wrap_content"
@@ -202,8 +309,6 @@
             android:layout_marginStart="6dp"/>
     </LinearLayout>
 
-    <!-- 7. SETTINGS BUTTON (Top Right) -->
-    <!-- Added Elevation 20dp to stay above overlays -->
     <ImageButton
         android:id="@+id/settings_button"
         android:layout_width="48dp"
@@ -219,8 +324,6 @@
         app:layout_constraintTop_toTopOf="parent"
         tools:visibility="visible"/>
 
-    <!-- 8. RESET BUTTON (Top Right) -->
-    <!-- Added Elevation 20dp -->
     <ImageButton
         android:id="@+id/reset_button"
         android:layout_width="48dp"
@@ -229,14 +332,13 @@
         android:layout_marginEnd="16dp"
         android:background="@drawable/glass_panel_background"
         android:src="@drawable/ic_refresh"
-        android:contentDescription="@string/reset_button_description"
+        android:contentDescription="Reset"
         android:visibility="gone"
         android:elevation="20dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent"
         tools:visibility="visible"/>
 
-    <!-- 9. DEV MODE TOGGLE (Top Left, Below Status) -->
     <Switch
         android:id="@+id/dev_mode_switch"
         android:layout_width="wrap_content"
