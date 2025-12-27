@@ -19,9 +19,6 @@ class RoboticsRepository(context: Context) {
 
     private val jsonBuilder = StringBuilder(512)
 
-    // Optimization: Use CONFLATED channel.
-    // This automatically drops old frames if the consumer (network) is slow.
-    // Prevents backpressure buildup and reduces lag.
     private val poseChannel = Channel<PoseData>(Channel.CONFLATED)
 
     private data class PoseData(
@@ -39,6 +36,11 @@ class RoboticsRepository(context: Context) {
                 processPose(data)
             }
         }
+    }
+
+    // NEW: Bridge to Manager
+    fun setPacketLossSimulation(enabled: Boolean) {
+        webSocketManager.isSimulatingLoss = enabled
     }
 
     fun connect() = webSocketManager.start()
@@ -60,7 +62,6 @@ class RoboticsRepository(context: Context) {
             val q = data.pose.rotationQuaternion
             val timeSec = data.timestampNs / 1_000_000_000.0
 
-            // Zero-Allocation JSON
             jsonBuilder.setLength(0)
             jsonBuilder.append("{\"position\":{\"x\":")
             jsonBuilder.append(String.format(Locale.US, "%.4f", t[0]))

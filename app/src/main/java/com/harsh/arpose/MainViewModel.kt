@@ -1,6 +1,7 @@
 package com.harsh.arpose
 
 import android.content.Context
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.max
+import android.app.Application
 
 data class UiState(
     val appState: AppState = AppState.ROBOT_SELECTION,
@@ -25,14 +27,16 @@ data class UiState(
     val isPositionTracking: Boolean = true,
     val isOrientationTracking: Boolean = true,
     val gripperValue: Float = 0.0f,
-    val isClutchEngaged: Boolean = false
+    val isClutchEngaged: Boolean = false,
+    // NEW
+    val isPacketLossSimulated: Boolean = false
 )
 
 class MainViewModel(
-    private val context: Context,
+    application: Application,
     private val repository: RoboticsRepository,
     private val imuManager: ImuManager
-) : ViewModel() {
+) : AndroidViewModel(application) {
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -69,22 +73,23 @@ class MainViewModel(
     }
 
     private fun refreshConfig() {
-        activeConfig = AppConfig.getActiveConfig(context)
-        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+        activeConfig = AppConfig.getActiveConfig(getApplication())
+        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(getApplication())
         val mode = prefs.getString(AppConfig.KEY_ROBOT_MODE, "OMX") ?: "OMX"
         _uiState.value = _uiState.value.copy(currentRobotLabel = mode)
     }
 
-    // --- FIX: Check connection state immediately upon selection ---
+    // NEW: Toggle Simulation
+    fun togglePacketLossSimulation(enabled: Boolean) {
+        _uiState.value = _uiState.value.copy(isPacketLossSimulated = enabled)
+        repository.setPacketLossSimulation(enabled)
+    }
+
     fun selectRobotMode(mode: RobotMode) {
-        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(context)
+        val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(getApplication())
         val editor = prefs.edit()
         editor.putString(AppConfig.KEY_ROBOT_MODE, mode.name)
-
-        // Retrieve persistent config for this robot
-        val config = AppConfig.getSavedRobotConfig(context, mode)
-
-        // Apply limits
+        val config = AppConfig.getSavedRobotConfig(getApplication(), mode)
         editor.putFloat(AppConfig.KEY_LIM_X_MIN, config.minX)
         editor.putFloat(AppConfig.KEY_LIM_X_MAX, config.maxX)
         editor.putFloat(AppConfig.KEY_LIM_Y_MIN, config.minY)
@@ -92,12 +97,8 @@ class MainViewModel(
         editor.putFloat(AppConfig.KEY_LIM_Z_MIN, config.minZ)
         editor.putFloat(AppConfig.KEY_LIM_Z_MAX, config.maxZ)
         editor.apply()
-
         refreshConfig()
-
         if (_uiState.value.appState == AppState.ROBOT_SELECTION) {
-            // BUG FIX: Check if we are ALREADY connected from the background.
-            // If yes, jump straight to STEADY. If no, wait for connection.
             if (_uiState.value.connectionStatus == "Connected") {
                 transitionTo(AppState.WAITING_FOR_STEADY)
             } else {
@@ -109,13 +110,9 @@ class MainViewModel(
     fun setClutch(engaged: Boolean, currentArPose: Pose?, originPose: Pose?) {
         val wasEngaged = _uiState.value.isClutchEngaged
         _uiState.value = _uiState.value.copy(isClutchEngaged = engaged)
-
-        // When engaging clutch, calculate offset to prevent jumping
-        // Offset = Current AR Position (in Robot Frame) - Last Frozen Robot Position
         if (!wasEngaged && engaged && currentArPose != null && originPose != null && lastFrozenPose != null) {
             val relativePose = originPose.inverse().compose(currentArPose)
             val transformedTranslation = PoseUtils.rotateVector(arToRosRotation, relativePose.translation)
-
             clutchOffsetTranslation[0] = transformedTranslation[0] - lastFrozenPose!!.tx()
             clutchOffsetTranslation[1] = transformedTranslation[1] - lastFrozenPose!!.ty()
             clutchOffsetTranslation[2] = transformedTranslation[2] - lastFrozenPose!!.tz()
@@ -160,21 +157,8 @@ class MainViewModel(
         val state = _uiState.value
         val relativePose = anchorPose.inverse().compose(cameraPose)
         val baseTrans = PoseUtils.rotateVector(arToRosRotation, relativePose.translation)
-
-        var targetX = baseTrans[0]
-        var targetY = baseTrans[1]
-        var targetZ = baseTrans[2]
+        var targetX = baseTrans[0]; var targetY = baseTrans[1]; var targetZ = baseTrans[2]
         val isPiper = state.currentRobotLabel == "PIPER"
-
-        // Initialize lastFrozenPose if null (first frame of operation)
-        if (lastFrozenPose == null) {
-            // Initial pose is current pose relative to anchor
-            // We set clutch offset to 0 initially
-            clutchOffsetTranslation = FloatArray(3) { 0f }
-            // Create a default rotation identity or use current
-            val idRot = floatArrayOf(0f, 0f, 0f, 1f)
-            lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), idRot)
-        }
 
         if (isPiper) {
             if (state.isClutchEngaged) {
@@ -182,7 +166,6 @@ class MainViewModel(
                 targetY -= clutchOffsetTranslation[1]
                 targetZ -= clutchOffsetTranslation[2]
             } else {
-                // Clutch Released: Use Frozen Position
                 targetX = lastFrozenPose?.tx() ?: 0f
                 targetY = lastFrozenPose?.ty() ?: 0f
                 targetZ = lastFrozenPose?.tz() ?: 0f
@@ -205,29 +188,7 @@ class MainViewModel(
         val targetRot = if (state.isOrientationTracking) finalRotation else floatArrayOf(0f, 0f, 0f, 1f)
 
         val finalPose = Pose(floatArrayOf(finalX, finalY, finalZ), targetRot)
-
-        // Update Frozen Pose only if we are actively moving the robot
-        if (!isPiper || state.isClutchEngaged) {
-            // We must store the RAW robot command frame coordinates (before clamping? No, clamped makes sense)
-            // Actually, for clutch to be smooth, we should track the "virtual" unclamped cursor,
-            // but saving clamped position prevents drift. Let's save finalPose.
-            // Wait, if we use finalPose (clamped), and clutch in again, we might get stuck at edge.
-            // Ideally we use the un-clamped values (targetX/Y/Z mapped) for continuity.
-            // But for safety and simplicity V1, using finalPose is acceptable.
-            // HOWEVER, to support clutch logic correctly, we need to update lastFrozenPose
-            // with the coordinates that align with targetX/Y/Z logic above.
-            // targetX/Y/Z above are in "AR Base Frame" (unmapped/unscaled).
-            // lastFrozenPose should store THAT frame to be consistent with clutchOffset logic.
-            // Let's store the "Base Frame" coords in lastFrozenPose for clutch logic.
-            // BUT, we are emitting `finalPose` which is Mapped/Scaled.
-            // Let's separate "Vis/Send Pose" from "Clutch Reference Pose".
-
-            // Simplification: Let's assume Clutch operates on the FINAL output space?
-            // No, clutch operates on input.
-            // Correct logic:
-            // 1. lastFrozenPose stores the [targetX, targetY, targetZ] from the "AR Base Frame" (before scaling/mapping).
-            lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), targetRot)
-        }
+        if (!isPiper || state.isClutchEngaged) lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), targetRot)
 
         val shouldSend = !state.isDevMode
         repository.sendAndLogPose(finalPose, timestampNs, shouldSend, state.gripperValue)
@@ -243,7 +204,6 @@ class MainViewModel(
         _uiState.value = currentUi.copy(connectionStatus = status)
         if (currentUi.isDevMode) return
         if (currentUi.appState == AppState.ROBOT_SELECTION) return
-
         if (isConnected) {
             if (currentUi.appState == AppState.WAITING_FOR_CONNECTION || currentUi.appState == AppState.PAUSED_DISCONNECTED) transitionTo(AppState.WAITING_FOR_STEADY)
         } else {
@@ -304,8 +264,9 @@ class MainViewModelFactory(private val context: Context) : ViewModelProvider.Fac
         if (modelClass.isAssignableFrom(MainViewModel::class.java)) {
             val repo = RoboticsRepository(context)
             val imu = ImuManager(context)
+            val app = context.applicationContext as Application
             @Suppress("UNCHECKED_CAST")
-            return MainViewModel(context, repo, imu) as T
+            return MainViewModel(app, repo, imu) as T
         }
         throw IllegalArgumentException("Unknown ViewModel class")
     }

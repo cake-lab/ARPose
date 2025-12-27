@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.preference.PreferenceManager
 
+// --- Shared Definitions ---
 enum class RobotMode(val label: String) {
     OMX("OMX Arm"),
     PIPER("PiPER Arm"),
@@ -16,9 +17,9 @@ data class RobotConfig(
     val minZ: Float, val maxZ: Float
 )
 
-// Global AppState
+// FIX: Added ROBOT_SELECTION to this Enum
 enum class AppState {
-    ROBOT_SELECTION,
+    ROBOT_SELECTION, // <--- This was missing!
     WAITING_FOR_CONNECTION,
     WAITING_FOR_STEADY,
     SETTING_ORIGIN,
@@ -28,17 +29,25 @@ enum class AppState {
 }
 
 object AppConfig {
+    // --- Keys ---
     const val KEY_ROBOT_MODE = "pref_robot_mode"
     const val KEY_ROBOT_IP = "pref_robot_ip"
     const val KEY_ROBOT_PORT = "pref_robot_port"
+
     const val KEY_SCALE = "pref_motion_scale"
-    const val KEY_STEADINESS = "pref_steadiness"
+    private const val KEY_STEADINESS = "pref_steadiness"
+
+    // Axis Mapping
     const val KEY_MAP_X = "pref_map_x"
     const val KEY_MAP_Y = "pref_map_y"
     const val KEY_MAP_Z = "pref_map_z"
+
+    // Inversion
     const val KEY_INV_X = "pref_inv_x"
     const val KEY_INV_Y = "pref_inv_y"
     const val KEY_INV_Z = "pref_inv_z"
+
+    // Limits
     const val KEY_LIM_X_MIN = "pref_lim_x_min"
     const val KEY_LIM_X_MAX = "pref_lim_x_max"
     const val KEY_LIM_Y_MIN = "pref_lim_y_min"
@@ -46,6 +55,7 @@ object AppConfig {
     const val KEY_LIM_Z_MIN = "pref_lim_z_min"
     const val KEY_LIM_Z_MAX = "pref_lim_z_max"
 
+    // --- Defaults ---
     val DEFAULT_OMX = RobotConfig(0.15f, 0.28f, -0.28f, 0.28f, 0.15f, 0.28f)
     val DEFAULT_PIPER = RobotConfig(0.005f, 0.30f, -0.25f, 0.25f, 0.005f, 0.40f)
     val DEFAULT_MOBILE = RobotConfig(-10.0f, 10.0f, -10.0f, 10.0f, -2.0f, 2.0f)

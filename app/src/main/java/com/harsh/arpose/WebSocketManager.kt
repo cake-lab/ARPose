@@ -16,6 +16,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
+import kotlin.random.Random
 
 class WebSocketManager(private val context: Context) {
 
@@ -30,28 +31,48 @@ class WebSocketManager(private val context: Context) {
 
     private val socketScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
+    // NEW: Packet Loss Flag
+    @Volatile
+    var isSimulatingLoss: Boolean = false
+
     fun start() {
         if (webSocket != null) return
-        connect()
+        socketScope.launch { connect() }
     }
 
     fun stop() {
-        try {
-            webSocket?.close(1000, "App closed")
-            webSocket = null
-            _connectionState.value = "Disconnected"
-        } catch (e: Exception) {
-            Log.e("WebSocketManager", "Error stopping: ${e.message}")
+        socketScope.launch {
+            try {
+                webSocket?.close(1000, "App closed")
+                webSocket = null
+                _connectionState.value = "Disconnected"
+            } catch (e: Exception) {
+                Log.e("WebSocketManager", "Error stopping: ${e.message}")
+            }
         }
     }
 
     fun reconnect() {
-        stop()
-        start()
+        socketScope.launch {
+            try {
+                webSocket?.close(1000, "Reconnecting")
+                webSocket = null
+            } catch (e: Exception) { /* Ignore */ }
+            connect()
+        }
     }
 
     fun sendMessage(message: String) {
         socketScope.launch {
+            // NEW: Packet Loss Logic
+            if (isSimulatingLoss) {
+                // Drop 5% of packets
+                if (Random.nextFloat() < 0.05f) {
+                    Log.w("WebSocketManager", "Simulating 5% Packet Loss - Dropped Frame")
+                    return@launch
+                }
+            }
+
             if (webSocket != null) {
                 webSocket?.send(message)
             }
@@ -64,6 +85,7 @@ class WebSocketManager(private val context: Context) {
         Log.d("WebSocketManager", "Attempting connection to: $targetUrl")
 
         val request = Request.Builder().url(targetUrl).build()
+
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 _connectionState.value = "Connected"

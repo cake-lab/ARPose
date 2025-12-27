@@ -8,6 +8,7 @@ import com.google.ar.core.Frame
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.NotYetAvailableException
+import com.harsh.arpose.rendering.ShapeRenderer
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -21,9 +22,12 @@ class ARCoreRenderer(
     private val coordinateAxisRenderer = CoordinateAxisRenderer()
     private val trajectoryRenderer = TrajectoryRenderer()
 
-    var originAnchor: Anchor? = null
+    // NEW: Replaced CarRenderer with ShapeRenderer
+    private val shapeRenderer = ShapeRenderer()
 
-    // Thread-safe queue for trajectory points
+    var originAnchor: Anchor? = null
+    var carAnchor: Anchor? = null
+
     private val pendingPoints = java.util.concurrent.ConcurrentLinkedQueue<FloatArray>()
     private var shouldClearTrajectory = false
 
@@ -33,8 +37,8 @@ class ARCoreRenderer(
         backgroundRenderer.createOnGlThread(context)
         coordinateAxisRenderer.createOnGlThread(context)
         trajectoryRenderer.createOnGlThread(context)
+        shapeRenderer.createOnGlThread(context) // NEW
 
-        // --- CRITICAL FIX: Tell ARCore which texture to write the camera feed to ---
         session.setCameraTextureName(backgroundRenderer.getTextureId())
     }
 
@@ -47,7 +51,6 @@ class ARCoreRenderer(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
 
         try {
-            // This will now succeed because the texture name is set
             val frame = session.update()
             onFrameUpdate(frame)
 
@@ -59,26 +62,32 @@ class ARCoreRenderer(
             val viewMatrix = FloatArray(16)
             camera.getViewMatrix(viewMatrix, 0)
 
-            // --- VISUALIZATION LOGIC ---
-
+            // Trajectory
             if (shouldClearTrajectory) {
                 trajectoryRenderer.clear()
                 shouldClearTrajectory = false
             }
             while (!pendingPoints.isEmpty()) {
                 val point = pendingPoints.poll()
-                if (point != null) {
-                    trajectoryRenderer.updateData(point[0], point[1], point[2])
-                }
+                if (point != null) trajectoryRenderer.updateData(point[0], point[1], point[2])
             }
-
             trajectoryRenderer.draw(viewMatrix, projectionMatrix)
 
+            // Origin
             originAnchor?.let { anchor ->
                 if (anchor.trackingState == TrackingState.TRACKING) {
                     val modelMatrix = FloatArray(16)
                     anchor.pose.toMatrix(modelMatrix, 0)
                     coordinateAxisRenderer.draw(viewMatrix, projectionMatrix, modelMatrix)
+                }
+            }
+
+            // NEW: Shape (Car/Cube/Etc)
+            carAnchor?.let { anchor ->
+                if (anchor.trackingState == TrackingState.TRACKING) {
+                    val modelMatrix = FloatArray(16)
+                    anchor.pose.toMatrix(modelMatrix, 0)
+                    shapeRenderer.draw(viewMatrix, projectionMatrix, modelMatrix)
                 }
             }
 
@@ -93,5 +102,10 @@ class ARCoreRenderer(
 
     fun clearTrajectory() {
         shouldClearTrajectory = true
+    }
+
+    // NEW: Passthrough to change the shape
+    fun setShapeType(type: String) {
+        shapeRenderer.setShapeType(type)
     }
 }
