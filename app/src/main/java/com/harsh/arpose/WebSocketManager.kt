@@ -31,7 +31,7 @@ class WebSocketManager(private val context: Context) {
 
     private val socketScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // NEW: Packet Loss Flag
+    // Packet Loss Flag (Preserved)
     @Volatile
     var isSimulatingLoss: Boolean = false
 
@@ -64,7 +64,7 @@ class WebSocketManager(private val context: Context) {
 
     fun sendMessage(message: String) {
         socketScope.launch {
-            // NEW: Packet Loss Logic
+            // Packet Loss Logic (Preserved)
             if (isSimulatingLoss) {
                 // Drop 5% of packets
                 if (Random.nextFloat() < 0.05f) {
@@ -74,7 +74,16 @@ class WebSocketManager(private val context: Context) {
             }
 
             if (webSocket != null) {
-                webSocket?.send(message)
+                // FIX: Wrap send in try-catch to prevent crashes on unstable networks
+                try {
+                    val success = webSocket?.send(message) ?: false
+                    if (!success) {
+                        Log.w("WebSocketManager", "Send returned false (queue full or closing)")
+                    }
+                } catch (e: Exception) {
+                    Log.e("WebSocketManager", "Send failed: ${e.message}")
+                    // Optional: trigger reconnect or update state if critical
+                }
             }
         }
     }

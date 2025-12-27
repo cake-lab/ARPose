@@ -5,6 +5,7 @@ import com.google.ar.core.Pose
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -15,6 +16,7 @@ class RoboticsRepository(context: Context) {
     private val webSocketManager = WebSocketManager(context)
     private val motionLogger = MotionLogger(context)
 
+    // Scope for background processing (channel consumer)
     private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     private val jsonBuilder = StringBuilder(512)
@@ -50,8 +52,28 @@ class RoboticsRepository(context: Context) {
     fun startLogging() = motionLogger.startSession()
     fun stopLogging() = motionLogger.stopSession()
 
+    // Defect 2 Fix: Missing Cleanup
+    fun cleanup() {
+        try {
+            // 1. Stop Network
+            webSocketManager.stop()
+
+            // 2. Stop Disk I/O (Flushes data) & Close Executor
+            motionLogger.close()
+
+            // 3. Cancel the scope to stop processing the channel
+            repoScope.cancel()
+        } catch (e: Exception) {
+            // Log but don't crash on cleanup
+            android.util.Log.e("RoboticsRepo", "Error during cleanup: ${e.message}")
+        }
+    }
+
     fun sendAndLogPose(pose: Pose, timestampNs: Long, shouldSendNetwork: Boolean, gripper: Float = 0.0f) {
-        poseChannel.trySend(PoseData(pose, timestampNs, shouldSendNetwork, gripper))
+        // Only send if scope is active
+        if (repoScope.isActive) {
+            poseChannel.trySend(PoseData(pose, timestampNs, shouldSendNetwork, gripper))
+        }
     }
 
     private fun processPose(data: PoseData) {
@@ -86,4 +108,8 @@ class RoboticsRepository(context: Context) {
             webSocketManager.sendMessage(jsonBuilder.toString())
         }
     }
+
+    // Helper to check scope status without exposing the whole scope
+    private val CoroutineScope.isActive: Boolean
+        get() = this.coroutineContext[kotlinx.coroutines.Job]?.isActive ?: true
 }

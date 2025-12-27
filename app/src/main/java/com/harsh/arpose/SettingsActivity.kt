@@ -31,7 +31,6 @@ class SettingsActivity : AppCompatActivity() {
     private fun initUi() {
         val prefs = PreferenceManager.getDefaultSharedPreferences(this)
 
-        // ... [Bind Views code - same as before] ...
         val etIp = findViewById<EditText>(R.id.et_ip)
         val etPort = findViewById<EditText>(R.id.et_port)
         val spinRobot = findViewById<Spinner>(R.id.spinner_robot_mode)
@@ -42,6 +41,11 @@ class SettingsActivity : AppCompatActivity() {
         val etMaxY = findViewById<EditText>(R.id.et_max_y)
         val etMinZ = findViewById<EditText>(R.id.et_min_z)
         val etMaxZ = findViewById<EditText>(R.id.et_max_z)
+
+        // NEW: Home Pose Inputs
+        val etHomeX = findViewById<EditText>(R.id.et_home_x)
+        val etHomeY = findViewById<EditText>(R.id.et_home_y)
+        val etHomeZ = findViewById<EditText>(R.id.et_home_z)
 
         val etScale = findViewById<EditText>(R.id.et_scale)
         val spinMapX = findViewById<Spinner>(R.id.spin_map_x)
@@ -99,6 +103,11 @@ class SettingsActivity : AppCompatActivity() {
         setFloatText(etMinZ, safeGetFloat(AppConfig.KEY_LIM_Z_MIN, AppConfig.DEFAULT_OMX.minZ))
         setFloatText(etMaxZ, safeGetFloat(AppConfig.KEY_LIM_Z_MAX, AppConfig.DEFAULT_OMX.maxZ))
 
+        // NEW: Load Home Pose
+        setFloatText(etHomeX, safeGetFloat(AppConfig.KEY_HOME_X, 0.0f))
+        setFloatText(etHomeY, safeGetFloat(AppConfig.KEY_HOME_Y, 0.0f))
+        setFloatText(etHomeZ, safeGetFloat(AppConfig.KEY_HOME_Z, 0.0f))
+
         setFloatText(etScale, safeGetFloat(AppConfig.KEY_SCALE, 1.0f))
 
         spinMapX.setSelection(safeGetInt(AppConfig.KEY_MAP_X, 0))
@@ -154,6 +163,11 @@ class SettingsActivity : AppCompatActivity() {
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Y_MAX, selectedMode), yMax)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Z_MIN, selectedMode), zMin)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Z_MAX, selectedMode), zMax)
+
+                // NEW: Save Home Pose
+                editor.putFloat(AppConfig.KEY_HOME_X, parse(etHomeX))
+                editor.putFloat(AppConfig.KEY_HOME_Y, parse(etHomeY))
+                editor.putFloat(AppConfig.KEY_HOME_Z, parse(etHomeZ))
 
                 editor.putFloat(AppConfig.KEY_SCALE, parse(etScale))
                 editor.putInt(AppConfig.KEY_MAP_X, spinMapX.selectedItemPosition)

@@ -17,9 +17,8 @@ data class RobotConfig(
     val minZ: Float, val maxZ: Float
 )
 
-// FIX: Added ROBOT_SELECTION to this Enum
 enum class AppState {
-    ROBOT_SELECTION, // <--- This was missing!
+    ROBOT_SELECTION,
     WAITING_FOR_CONNECTION,
     WAITING_FOR_STEADY,
     SETTING_ORIGIN,
@@ -54,6 +53,11 @@ object AppConfig {
     const val KEY_LIM_Y_MAX = "pref_lim_y_max"
     const val KEY_LIM_Z_MIN = "pref_lim_z_min"
     const val KEY_LIM_Z_MAX = "pref_lim_z_max"
+
+    // NEW: Home Pose Keys (Relative Control Origin)
+    const val KEY_HOME_X = "pref_home_x"
+    const val KEY_HOME_Y = "pref_home_y"
+    const val KEY_HOME_Z = "pref_home_z"
 
     // --- Defaults ---
     val DEFAULT_OMX = RobotConfig(0.15f, 0.28f, -0.28f, 0.28f, 0.15f, 0.28f)
@@ -116,7 +120,11 @@ object AppConfig {
             minY = safeGetFloat(prefs, KEY_LIM_Y_MIN, DEFAULT_OMX.minY),
             maxY = safeGetFloat(prefs, KEY_LIM_Y_MAX, DEFAULT_OMX.maxY),
             minZ = safeGetFloat(prefs, KEY_LIM_Z_MIN, DEFAULT_OMX.minZ),
-            maxZ = safeGetFloat(prefs, KEY_LIM_Z_MAX, DEFAULT_OMX.maxZ)
+            maxZ = safeGetFloat(prefs, KEY_LIM_Z_MAX, DEFAULT_OMX.maxZ),
+            // NEW: Load Home Pose
+            homeX = safeGetFloat(prefs, KEY_HOME_X, 0.0f),
+            homeY = safeGetFloat(prefs, KEY_HOME_Y, 0.0f),
+            homeZ = safeGetFloat(prefs, KEY_HOME_Z, 0.0f)
         )
     }
 }
@@ -125,5 +133,7 @@ data class ActiveRobotConfig(
     val ip: String, val port: String, val scale: Float, val steadiness: Float,
     val mapX: Int, val mapY: Int, val mapZ: Int,
     val invX: Boolean, val invY: Boolean, val invZ: Boolean,
-    val minX: Float, val maxX: Float, val minY: Float, val maxY: Float, val minZ: Float, val maxZ: Float
+    val minX: Float, val maxX: Float, val minY: Float, val maxY: Float, val minZ: Float, val maxZ: Float,
+    // NEW: Home Pose Fields
+    val homeX: Float, val homeY: Float, val homeZ: Float
 )

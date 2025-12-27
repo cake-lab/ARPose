@@ -1,14 +1,23 @@
 package com.harsh.arpose
 
-import kotlin.math.sqrt
+import kotlin.math.abs
 
 object PoseUtils {
-    // Rotates a vector 'v' by quaternion 'q'
+    /**
+     * Rotates a vector 'v' by quaternion 'q'.
+     * Includes safety check for zero vectors.
+     */
     fun rotateVector(q: FloatArray, v: FloatArray): FloatArray {
         // Extract vector components
         val x = v[0]
         val y = v[1]
         val z = v[2]
+
+        // Safety: If vector is essentially zero, return zero immediately
+        // This prevents math errors if q is also malformed
+        if (abs(x) < 1e-6f && abs(y) < 1e-6f && abs(z) < 1e-6f) {
+            return floatArrayOf(0f, 0f, 0f)
+        }
 
         // Extract quaternion components
         val qx = q[0]
@@ -17,6 +26,7 @@ object PoseUtils {
         val qw = q[3]
 
         // Calculate the result of q * v * q'
+        // derived from: v' = q * v * q_inverse (assuming unit quaternion)
         val ix = qw * x + qy * z - qz * y
         val iy = qw * y + qz * x - qx * z
         val iz = qw * z + qx * y - qy * x
@@ -30,6 +40,10 @@ object PoseUtils {
         return result
     }
 
+    /**
+     * Calculates the inverse of a quaternion.
+     * Hardened against division by zero.
+     */
     fun inverse(q: FloatArray): FloatArray {
         val x = q[0]
         val y = q[1]
@@ -37,7 +51,11 @@ object PoseUtils {
         val w = q[3]
         val normSq = x * x + y * y + z * z + w * w
 
-        if (normSq == 0f) return floatArrayOf(0f, 0f, 0f, 1f)
+        // FIXED: Use epsilon check instead of exact zero
+        // If quaternion is invalid/zero, return Identity (0,0,0,1)
+        if (normSq < 1.0e-6f) {
+            return floatArrayOf(0f, 0f, 0f, 1f)
+        }
 
         val invNormSq = 1.0f / normSq
         return floatArrayOf(-x * invNormSq, -y * invNormSq, -z * invNormSq, w * invNormSq)

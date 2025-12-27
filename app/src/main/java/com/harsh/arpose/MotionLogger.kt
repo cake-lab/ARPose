@@ -17,18 +17,23 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MotionLogger(private val context: Context) {
 
     private var writer: BufferedWriter? = null
     private val executor = Executors.newSingleThreadExecutor()
-    private var isRecording = false
+
+    // FIX: Use AtomicBoolean for thread-safe state management
+    private val isRecording = AtomicBoolean(false)
+
     private var currentUri: Uri? = null
 
     fun startSession() {
         executor.execute {
             try {
-                if (isRecording) stopSessionInternal()
+                // Check atomic state
+                if (isRecording.get()) stopSessionInternal()
 
                 val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val fileName = "trajectory_$timestamp.csv"
@@ -63,7 +68,10 @@ class MotionLogger(private val context: Context) {
 
                 // Write CSV Header
                 writer?.write("timestamp_ns,pos_x,pos_y,pos_z,quat_x,quat_y,quat_z,quat_w\n")
-                isRecording = true
+                // FIX: Flush header immediately to ensure file creation validity
+                writer?.flush()
+
+                isRecording.set(true)
 
             } catch (e: IOException) {
                 Log.e("MotionLogger", "Failed to start recording: ${e.message}")
@@ -81,11 +89,11 @@ class MotionLogger(private val context: Context) {
 
     private fun stopSessionInternal() {
         try {
-            if (isRecording) {
+            if (isRecording.get()) {
                 writer?.flush()
                 writer?.close()
                 writer = null
-                isRecording = false
+                isRecording.set(false)
                 Log.d("MotionLogger", "Stopped recording.")
             }
         } catch (e: IOException) {
@@ -93,10 +101,20 @@ class MotionLogger(private val context: Context) {
         }
     }
 
+    // Defect 3 Fix: Thread Leak
+    fun close() {
+        stopSession() // Use public method to queue internal stop
+        executor.shutdown()
+    }
+
     fun logFrame(timestampNs: Long, pose: Pose) {
-        if (!isRecording) return
+        // Thread-safe check before queuing the task
+        if (!isRecording.get()) return
 
         executor.execute {
+            // Double check inside executor (in case stopped while in queue)
+            if (!isRecording.get()) return@execute
+
             try {
                 val t = pose.translation
                 val q = pose.rotationQuaternion
@@ -108,6 +126,8 @@ class MotionLogger(private val context: Context) {
                 )
 
                 writer?.write(line)
+                // FIX: Flush immediately to prevent data loss on crash
+                writer?.flush()
             } catch (e: IOException) {
                 Log.e("MotionLogger", "Error writing frame: ${e.message}")
             }

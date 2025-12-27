@@ -28,7 +28,6 @@ data class UiState(
     val isOrientationTracking: Boolean = true,
     val gripperValue: Float = 0.0f,
     val isClutchEngaged: Boolean = false,
-    // NEW
     val isPacketLossSimulated: Boolean = false
 )
 
@@ -43,10 +42,20 @@ class MainViewModel(
 
     private var originSetStartTime: Long? = null
     private var steadyStartTime: Long? = null
+
+    // Coordinate transformation from ARCore (Y-up) to ROS (Z-up)
     private val arToRosRotation = floatArrayOf(0.707f, 0f, -0.707f, 0f)
-    private var clutchOffsetTranslation = FloatArray(3) { 0f }
-    private var lastFrozenPose: Pose? = null
+
+    // Phase 3: Configurable Home Pose
+    // Default to 0,0,0 but updated via refreshConfig()
+    private var robotHomePose = floatArrayOf(0f, 0f, 0f)
+
+    private var startRosPosition: FloatArray? = null     // Captured on session start or clutch re-engagement
+    private var lastFrozenPose: Pose? = null // Stores the Pre-Mapped (Raw ROS) pose
     private var activeConfig: ActiveRobotConfig? = null
+
+    // Defect 1 Fix: Flag to recalculate start pos
+    private var pendingUnclutch = false
 
     companion object {
         private val STEADY_TIME_MS = 1500L
@@ -72,14 +81,27 @@ class MainViewModel(
         repository.stopLogging()
     }
 
+    override fun onCleared() {
+        super.onCleared()
+        // Defect 2 Fix (Part B): Call repository cleanup when ViewModel dies
+        repository.cleanup()
+    }
+
     private fun refreshConfig() {
-        activeConfig = AppConfig.getActiveConfig(getApplication())
+        val config = AppConfig.getActiveConfig(getApplication())
+        activeConfig = config
+
+        // NEW: Load configurable Home Pose
+        robotHomePose[0] = config.homeX
+        robotHomePose[1] = config.homeY
+        robotHomePose[2] = config.homeZ
+
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(getApplication())
         val mode = prefs.getString(AppConfig.KEY_ROBOT_MODE, "OMX") ?: "OMX"
         _uiState.value = _uiState.value.copy(currentRobotLabel = mode)
     }
 
-    // NEW: Toggle Simulation
+    // Toggle Simulation
     fun togglePacketLossSimulation(enabled: Boolean) {
         _uiState.value = _uiState.value.copy(isPacketLossSimulated = enabled)
         repository.setPacketLossSimulation(enabled)
@@ -107,15 +129,15 @@ class MainViewModel(
         }
     }
 
+    // Anti-Snap Logic
+    // Defect 1 Fix: Do not overwrite Home. Use flag to recalculate Start relative to Home.
     fun setClutch(engaged: Boolean, currentArPose: Pose?, originPose: Pose?) {
         val wasEngaged = _uiState.value.isClutchEngaged
         _uiState.value = _uiState.value.copy(isClutchEngaged = engaged)
-        if (!wasEngaged && engaged && currentArPose != null && originPose != null && lastFrozenPose != null) {
-            val relativePose = originPose.inverse().compose(currentArPose)
-            val transformedTranslation = PoseUtils.rotateVector(arToRosRotation, relativePose.translation)
-            clutchOffsetTranslation[0] = transformedTranslation[0] - lastFrozenPose!!.tx()
-            clutchOffsetTranslation[1] = transformedTranslation[1] - lastFrozenPose!!.ty()
-            clutchOffsetTranslation[2] = transformedTranslation[2] - lastFrozenPose!!.tz()
+
+        // When transitioning from Released -> Engaged (Button Pressed)
+        if (!wasEngaged && engaged) {
+            pendingUnclutch = true
         }
     }
 
@@ -152,45 +174,78 @@ class MainViewModel(
         }
     }
 
+    // Relative Control & Heartbeat Logic
     private fun handleOperatingMode(cameraPose: Pose, anchorPose: Pose, timestampNs: Long) {
         val config = activeConfig ?: return
         val state = _uiState.value
-        val relativePose = anchorPose.inverse().compose(cameraPose)
-        val baseTrans = PoseUtils.rotateVector(arToRosRotation, relativePose.translation)
-        var targetX = baseTrans[0]; var targetY = baseTrans[1]; var targetZ = baseTrans[2]
-        val isPiper = state.currentRobotLabel == "PIPER"
 
-        if (isPiper) {
-            if (state.isClutchEngaged) {
-                targetX -= clutchOffsetTranslation[0]
-                targetY -= clutchOffsetTranslation[1]
-                targetZ -= clutchOffsetTranslation[2]
-            } else {
-                targetX = lastFrozenPose?.tx() ?: 0f
-                targetY = lastFrozenPose?.ty() ?: 0f
-                targetZ = lastFrozenPose?.tz() ?: 0f
-            }
+        // 1. Calculate Absolute Position relative to AR Origin
+        val relativePose = anchorPose.inverse().compose(cameraPose)
+        val currentRosPos = PoseUtils.rotateVector(arToRosRotation, relativePose.translation)
+
+        // 2. Capture Start Position (if first frame)
+        if (startRosPosition == null) {
+            startRosPosition = currentRosPos.clone()
         }
 
+        // Defect 1 Fix: Recalculate Start Pose if pending unclutch
+        if (pendingUnclutch && lastFrozenPose != null) {
+            // Formula: Start = Home + Current - LastFrozen
+            // This ensures: Target = Home + (Current - Start) == LastFrozen
+            startRosPosition!![0] = robotHomePose[0] + currentRosPos[0] - lastFrozenPose!!.tx()
+            startRosPosition!![1] = robotHomePose[1] + currentRosPos[1] - lastFrozenPose!!.ty()
+            startRosPosition!![2] = robotHomePose[2] + currentRosPos[2] - lastFrozenPose!!.tz()
+            pendingUnclutch = false
+        }
+
+        var targetX: Float
+        var targetY: Float
+        var targetZ: Float
+
+        // 3. Determine Target based on Clutch State
+        // For Piper/Mobile: If Clutch Engaged (Button Down), Move. Else, Freeze.
+        // For OMX (Default): Always Move unless logic changes, but applying relative logic globally.
+        val isClutchedMoving = if (state.currentRobotLabel == "PIPER") state.isClutchEngaged else true
+
+        if (isClutchedMoving) {
+            // RELATIVE CONTROL LOGIC: Target = Home + (Current - Start)
+            targetX = robotHomePose[0] + (currentRosPos[0] - startRosPosition!![0])
+            targetY = robotHomePose[1] + (currentRosPos[1] - startRosPosition!![1])
+            targetZ = robotHomePose[2] + (currentRosPos[2] - startRosPosition!![2])
+        } else {
+            // CLUTCH HEARTBEAT LOGIC: Target = Last Frozen Position (Watchdog Feed)
+            targetX = lastFrozenPose?.tx() ?: 0f
+            targetY = lastFrozenPose?.ty() ?: 0f
+            targetZ = lastFrozenPose?.tz() ?: 0f
+        }
+
+        // 4. Map & Scale (Standard Mapping)
         val inputVector = floatArrayOf(targetX, targetY, targetZ)
         var outX = inputVector[config.mapX] * config.scale; if (config.invX) outX *= -1f
         var outY = inputVector[config.mapY] * config.scale; if (config.invY) outY *= -1f
         var outZ = inputVector[config.mapZ] * config.scale; if (config.invZ) outZ *= -1f
 
+        // 5. Apply Safety Limits
         val finalX = if (state.isPositionTracking) outX.coerceIn(config.minX, config.maxX) else 0f
         val finalY = if (state.isPositionTracking) outY.coerceIn(config.minY, config.maxY) else 0f
         val finalZ = if (state.isPositionTracking) outZ.coerceIn(config.minZ, config.maxZ) else 0f
 
+        // 6. Orientation Logic
         val relativeRotationAR = relativePose.rotationQuaternion
         val arToRosRotationInverse = PoseUtils.inverse(arToRosRotation)
         val tempRotation = PoseUtils.multiply(arToRosRotation, relativeRotationAR)
         val finalRotation = PoseUtils.multiply(tempRotation, arToRosRotationInverse)
         val targetRot = if (state.isOrientationTracking) finalRotation else floatArrayOf(0f, 0f, 0f, 1f)
 
-        val finalPose = Pose(floatArrayOf(finalX, finalY, finalZ), targetRot)
-        if (!isPiper || state.isClutchEngaged) lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), targetRot)
+        // 7. Update Last Frozen Pose (PRE-MAPPED) for Anti-Snap Math
+        if (isClutchedMoving) {
+            lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), targetRot)
+        }
 
+        val finalPose = Pose(floatArrayOf(finalX, finalY, finalZ), targetRot)
         val shouldSend = !state.isDevMode
+
+        // 8. Send to Robot (Includes Heartbeat logic if !isClutchedMoving)
         repository.sendAndLogPose(finalPose, timestampNs, shouldSend, state.gripperValue)
 
         val posStr = "Pos: %.2f, %.2f, %.2f".format(Locale.US, finalX, finalY, finalZ)
@@ -237,21 +292,28 @@ class MainViewModel(
     }
 
     private fun startReconnectTimer() { viewModelScope.launch { delay(5000); repository.reconnect() } }
+
     private fun resetSystem() {
         repository.disconnect()
         repository.stopLogging()
         originSetStartTime = null
         steadyStartTime = null
         lastFrozenPose = null
-        clutchOffsetTranslation = FloatArray(3) { 0f }
+        startRosPosition = null // Reset Relative Control
         if (_uiState.value.isDevMode) transitionTo(AppState.WAITING_FOR_STEADY)
         else {
             repository.reconnect()
             transitionTo(AppState.WAITING_FOR_CONNECTION)
         }
     }
+
     private fun transitionTo(newState: AppState) {
         val isRecording = newState == AppState.OPERATING
+        // If entering Operating mode, ensure start position is reset to capture fresh state
+        if (newState == AppState.OPERATING) {
+            startRosPosition = null
+        }
+
         if (isRecording != _uiState.value.isRecording) {
             if (isRecording) repository.startLogging() else repository.stopLogging()
         }
