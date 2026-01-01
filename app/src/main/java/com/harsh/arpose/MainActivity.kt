@@ -8,18 +8,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.drawable.LayerDrawable
+import android.media.Image
 import android.opengl.GLSurfaceView
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewGroup
-import android.view.WindowManager
 import android.view.animation.AlphaAnimation
 import android.view.animation.Animation
-import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -30,30 +27,26 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.ToggleButton
-import androidx.appcompat.app.AlertDialog
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
-import androidx.preference.PreferenceManager
 import com.google.ar.core.Anchor
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Config
-// Ensure this import is present and your ARCore library is up to date (1.7.0+)
 import com.google.ar.core.Coordinates2d
 import com.google.ar.core.Frame
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
-import com.google.ar.core.exceptions.UnavailableUserDeclinedInstallationException
-import com.google.ar.core.exceptions.NotYetAvailableException
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
-import android.graphics.drawable.LayerDrawable
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 // Explicit import for AppState from AppConfig.kt
 import com.harsh.arpose.AppState
@@ -77,7 +70,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var warningIcon: ImageView
     private lateinit var originPromptText: TextView
     private lateinit var devModeSwitch: Switch
-    private lateinit var packetLossSwitch: Switch // NEW
+    private lateinit var packetLossSwitch: Switch
     private lateinit var recordingIndicator: LinearLayout
     private lateinit var progressFillDrawable: LayerDrawable
 
@@ -86,6 +79,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var togglePosition: ToggleButton
     private lateinit var toggleOrientation: ToggleButton
     private lateinit var gripperSeekbar: SeekBar
+    // NEW: Piper Preset Home Button
+    private lateinit var btnPiperHome: Button
     private lateinit var clutchButton: Button
 
     // Mobile UI
@@ -108,6 +103,11 @@ class MainActivity : AppCompatActivity() {
     private var isLogicPaused = false
     @Volatile
     private var shouldScanQr = false
+
+    // VULNERABILITY FIX 1: AtomicBoolean for Thread-Safe Scanning Lock
+    // Prevents flooding the MLKit processor with frames faster than it can handle.
+    private val isScanning = AtomicBoolean(false)
+
     private var scanRetryCount = 0
     private var isRendererSet = false
 
@@ -122,6 +122,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        // Factory handles HapticManager internally
         val factory = MainViewModelFactory(applicationContext)
         viewModel = ViewModelProvider(this, factory)[MainViewModel::class.java]
 
@@ -151,13 +152,15 @@ class MainActivity : AppCompatActivity() {
         warningIcon = findViewById(R.id.warning_icon)
         originPromptText = findViewById(R.id.origin_prompt_text)
         devModeSwitch = findViewById(R.id.dev_mode_switch)
-        packetLossSwitch = findViewById(R.id.switch_packet_loss) // NEW
+        packetLossSwitch = findViewById(R.id.switch_packet_loss)
         recordingIndicator = findViewById(R.id.recording_indicator)
 
         piperControlsPanel = findViewById(R.id.piper_controls_panel)
         togglePosition = findViewById(R.id.toggle_position)
         toggleOrientation = findViewById(R.id.toggle_orientation)
         gripperSeekbar = findViewById(R.id.gripper_seekbar)
+        // NEW: Bind the new Home button
+        btnPiperHome = findViewById(R.id.btn_piper_home)
         clutchButton = findViewById(R.id.clutch_button)
 
         mobileControlsPanel = findViewById(R.id.mobile_controls_panel)
@@ -169,6 +172,7 @@ class MainActivity : AppCompatActivity() {
         progressFillDrawable = originBox.background as LayerDrawable
 
         glSurfaceView.preserveEGLContextOnPause = true
+        glSurfaceView.setEGLContextClientVersion(3)
         glSurfaceView.setEGLContextClientVersion(3)
         glSurfaceView.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
 
@@ -204,6 +208,13 @@ class MainActivity : AppCompatActivity() {
             viewModel.onResetClicked()
         }
 
+        // Long Press Reset to Send Home
+        resetButton.setOnLongClickListener {
+            viewModel.sendHomeCommand()
+            // Toast removed here to prevent double toast, handled in ViewModel
+            true
+        }
+
         settingsButton.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
@@ -222,7 +233,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // NEW: Packet Loss Listener
         packetLossSwitch.setOnCheckedChangeListener { _, isChecked ->
             viewModel.togglePacketLossSimulation(isChecked)
         }
@@ -241,6 +251,16 @@ class MainActivity : AppCompatActivity() {
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
+
+        // NEW: Listener for Piper Home Preset
+        btnPiperHome.setOnClickListener {
+            // Hardcoded Preset values:
+            // Position: [0.06, 0.0, 0.2]
+            // Rotation: [0, 0, 0, 1]
+            val presetPos = floatArrayOf(0.06f, 0f, 0.2f)
+            val presetRot = floatArrayOf(0f, 0f, 0f, 1f)
+            viewModel.sendPresetPose(presetPos, presetRot)
+        }
 
         clutchButton.setOnTouchListener { v, event ->
             when (event.action) {
@@ -268,6 +288,24 @@ class MainActivity : AppCompatActivity() {
             scanRetryCount = 0
             qrOverlayView.clear()
         }
+
+        // UX DEFECT FIX: Handle Back Press Logic
+        // Intercepts the back gesture to prevent accidental app closure during operation.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val state = viewModel.uiState.value
+                if (state.appState == AppState.ROBOT_SELECTION) {
+                    // If on selection screen, allow normal exit (disable callback to let system handle it)
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                } else {
+                    // UX Defect Fix: Gracefully disconnect and return to selection screen.
+                    // This is cleaner than restarting the Activity via Intent.
+                    // The ViewModel state change will trigger updateUi to show the selection overlay.
+                    viewModel.disconnect()
+                }
+            }
+        })
     }
 
     private fun updateUi(state: UiState) {
@@ -355,7 +393,7 @@ class MainActivity : AppCompatActivity() {
             }
             AppState.PAUSED_TRACKING_LOST -> {
                 originOverlay.visibility = View.GONE
-                warningOverlay.visibility = View.VISIBLE
+                warningOverlay.visibility = View.GONE
                 poseInfoPanel.visibility = View.GONE
                 warningText.text = "TRACKING LOST"
                 resetButton.visibility = View.VISIBLE
@@ -371,15 +409,29 @@ class MainActivity : AppCompatActivity() {
         currentCameraPose = camera.pose
 
         // QR Scan Logic
-        if (shouldScanQr) {
+        // VULNERABILITY FIX 1: Apply Atomic Lock. If isScanning is true, skip this frame.
+        if (shouldScanQr && !isScanning.get()) {
+            isScanning.set(true) // Acquire lock
+
+            // Define image variable outside to ensure scope visibility in catch
+            var image: Image? = null
             try {
-                val image = frame.acquireCameraImage()
+                image = frame.acquireCameraImage()
                 val inputImage = InputImage.fromMediaImage(image, 90)
 
                 barcodeScanner.process(inputImage)
                     .addOnSuccessListener { barcodes ->
+                        // PHASE 4 FIX / VULN 4 FIX: Context Leak Prevention
+                        // If activity is destroying, avoid touching UI elements or leaking context.
+                        if (isDestroyed || isFinishing) {
+                            image.close()
+                            return@addOnSuccessListener
+                        }
+
                         val imgWidth = image.width.toFloat()
                         val imgHeight = image.height.toFloat()
+
+                        // Close image immediately on success
                         image.close()
 
                         if (barcodes.isNotEmpty()) {
@@ -444,11 +496,19 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     .addOnFailureListener {
+                        // Close image immediately on failure
                         image.close()
                         shouldScanQr = false
                     }
+                    .addOnCompleteListener {
+                        // CRITICAL FIX: Release lock after task completes (success or failure)
+                        isScanning.set(false)
+                    }
             } catch (e: Exception) {
+                // CRITICAL FIX: Ensure image is closed if setup fails (e.g. InputImage format exception)
+                image?.close()
                 shouldScanQr = false
+                isScanning.set(false) // Release lock if initial setup crashed
                 Log.e(TAG, "Scan Exception", e)
             }
         }
@@ -463,7 +523,15 @@ class MainActivity : AppCompatActivity() {
             arCoreRenderer.originAnchor = originAnchor
         }
 
-        viewModel.processFrame(camera.pose, frame.timestamp, originAnchor?.pose)
+        // CRITICAL FIX: Stale Anchor Drift prevention
+        // Only pass anchor pose if it is actively tracking. If PAUSED/STOPPED, pass null to stop robot.
+        val validAnchorPose = if (originAnchor?.trackingState == TrackingState.TRACKING) {
+            originAnchor?.pose
+        } else {
+            null
+        }
+
+        viewModel.processFrame(camera.pose, frame.timestamp, validAnchorPose)
 
         if (viewModel.uiState.value.appState == AppState.OPERATING) {
             arCoreRenderer.addTrajectoryPoint(camera.pose.tx(), camera.pose.ty(), camera.pose.tz())

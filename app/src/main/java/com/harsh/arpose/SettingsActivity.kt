@@ -1,6 +1,7 @@
 package com.harsh.arpose
 
 import android.os.Bundle
+import android.util.Patterns
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
@@ -138,17 +139,78 @@ class SettingsActivity : AppCompatActivity() {
 
         btnSave.setOnClickListener {
             try {
+                // VULNERABILITY FIX 9: Input Validation
+                // 1. IP Validation
+                val ip = etIp.text.toString().trim()
+                // Patterns.IP_ADDRESS matches IPv4 and IPv6
+                if (ip.isEmpty() || !Patterns.IP_ADDRESS.matcher(ip).matches()) {
+                    etIp.error = "Invalid IP Address"
+                    etIp.requestFocus()
+                    return@setOnClickListener
+                }
+
+                // 2. Port Validation (Range 1-65535)
+                val portStr = etPort.text.toString().trim()
+                val port = portStr.toIntOrNull()
+                if (port == null || port < 1 || port > 65535) {
+                    etPort.error = "Invalid Port (1-65535)"
+                    etPort.requestFocus()
+                    return@setOnClickListener
+                }
+
+                // 3. Helper for Float Validation
+                // FIX: Added default value for 'name' parameter to fix compilation error
+                fun getValidFloat(et: EditText, min: Float = -100f, max: Float = 100f, name: String = "Value"): Float? {
+                    val raw = et.text.toString().toFloatOrNull()
+                    if (raw == null) {
+                        et.error = "$name: Invalid Number"
+                        return null
+                    }
+                    if (raw < min || raw > max) {
+                        et.error = "$name Range: $min to $max"
+                        return null
+                    }
+                    return raw
+                }
+
+                // 4. Scale Safety (Prevent 0 or excessive values)
+                val scale = getValidFloat(etScale, 0.01f, 10.0f, "Scale")
+                if (scale == null) return@setOnClickListener
+
+                // 5. Limits Integrity (Min < Max)
+                val xMin = getValidFloat(etMinX) ?: return@setOnClickListener
+                val xMax = getValidFloat(etMaxX) ?: return@setOnClickListener
+                if (xMin >= xMax) {
+                    etMinX.error = "Min must be < Max"
+                    return@setOnClickListener
+                }
+
+                val yMin = getValidFloat(etMinY) ?: return@setOnClickListener
+                val yMax = getValidFloat(etMaxY) ?: return@setOnClickListener
+                if (yMin >= yMax) {
+                    etMinY.error = "Min must be < Max"
+                    return@setOnClickListener
+                }
+
+                val zMin = getValidFloat(etMinZ) ?: return@setOnClickListener
+                val zMax = getValidFloat(etMaxZ) ?: return@setOnClickListener
+                if (zMin >= zMax) {
+                    etMinZ.error = "Min must be < Max"
+                    return@setOnClickListener
+                }
+
+                // 6. Home Pose (Just basic number check)
+                val hX = getValidFloat(etHomeX) ?: return@setOnClickListener
+                val hY = getValidFloat(etHomeY) ?: return@setOnClickListener
+                val hZ = getValidFloat(etHomeZ) ?: return@setOnClickListener
+
+                // --- SAVING ---
                 val editor = prefs.edit()
-                editor.putString(AppConfig.KEY_ROBOT_IP, etIp.text.toString().trim())
-                editor.putString(AppConfig.KEY_ROBOT_PORT, etPort.text.toString().trim())
+                editor.putString(AppConfig.KEY_ROBOT_IP, ip)
+                editor.putString(AppConfig.KEY_ROBOT_PORT, portStr)
 
                 val selectedMode = RobotMode.values().getOrElse(spinRobot.selectedItemPosition) { RobotMode.OMX }
                 editor.putString(AppConfig.KEY_ROBOT_MODE, selectedMode.name)
-
-                fun parse(et: EditText): Float = et.text.toString().toFloatOrNull() ?: 0f
-                val xMin = parse(etMinX); val xMax = parse(etMaxX)
-                val yMin = parse(etMinY); val yMax = parse(etMaxY)
-                val zMin = parse(etMinZ); val zMax = parse(etMaxZ)
 
                 editor.putFloat(AppConfig.KEY_LIM_X_MIN, xMin)
                 editor.putFloat(AppConfig.KEY_LIM_X_MAX, xMax)
@@ -157,6 +219,7 @@ class SettingsActivity : AppCompatActivity() {
                 editor.putFloat(AppConfig.KEY_LIM_Z_MIN, zMin)
                 editor.putFloat(AppConfig.KEY_LIM_Z_MAX, zMax)
 
+                // Save to Mode Specific config as well
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_X_MIN, selectedMode), xMin)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_X_MAX, selectedMode), xMax)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Y_MIN, selectedMode), yMin)
@@ -165,11 +228,11 @@ class SettingsActivity : AppCompatActivity() {
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Z_MAX, selectedMode), zMax)
 
                 // NEW: Save Home Pose
-                editor.putFloat(AppConfig.KEY_HOME_X, parse(etHomeX))
-                editor.putFloat(AppConfig.KEY_HOME_Y, parse(etHomeY))
-                editor.putFloat(AppConfig.KEY_HOME_Z, parse(etHomeZ))
+                editor.putFloat(AppConfig.KEY_HOME_X, hX)
+                editor.putFloat(AppConfig.KEY_HOME_Y, hY)
+                editor.putFloat(AppConfig.KEY_HOME_Z, hZ)
 
-                editor.putFloat(AppConfig.KEY_SCALE, parse(etScale))
+                editor.putFloat(AppConfig.KEY_SCALE, scale)
                 editor.putInt(AppConfig.KEY_MAP_X, spinMapX.selectedItemPosition)
                 editor.putInt(AppConfig.KEY_MAP_Y, spinMapY.selectedItemPosition)
                 editor.putInt(AppConfig.KEY_MAP_Z, spinMapZ.selectedItemPosition)

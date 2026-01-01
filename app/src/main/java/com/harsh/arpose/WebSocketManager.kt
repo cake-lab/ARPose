@@ -6,8 +6,12 @@ import androidx.preference.PreferenceManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
@@ -16,6 +20,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
 
 class WebSocketManager(private val context: Context) {
@@ -23,26 +28,44 @@ class WebSocketManager(private val context: Context) {
     private val _connectionState = MutableStateFlow("Disconnected")
     val connectionState: StateFlow<String> = _connectionState.asStateFlow()
 
+    // NEW: SharedFlow to broadcast incoming messages (like ACKs) to Repositories/ViewModels
+    // We use extraBufferCapacity to ensure we don't block the socket thread if no one is collecting immediately.
+    private val _incomingMessages = MutableSharedFlow<String>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val incomingMessages: SharedFlow<String> = _incomingMessages.asSharedFlow()
+
     private var webSocket: WebSocket? = null
+
+    // VULNERABILITY FIX 6: Atomic flag to prevent race conditions during rapid connect calls
+    private val isConnecting = AtomicBoolean(false)
+
     private val client: OkHttpClient = OkHttpClient.Builder()
         .readTimeout(3000, TimeUnit.MILLISECONDS)
         .connectTimeout(3000, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
     private val socketScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // Packet Loss Flag (Preserved)
     @Volatile
     var isSimulatingLoss: Boolean = false
 
     fun start() {
-        if (webSocket != null) return
+        // Double check: If already connected or currently connecting, do nothing.
+        if (webSocket != null || isConnecting.get()) return
+
         socketScope.launch { connect() }
     }
 
     fun stop() {
         socketScope.launch {
             try {
+                // Reset flags
+                isConnecting.set(false)
+
                 webSocket?.close(1000, "App closed")
                 webSocket = null
                 _connectionState.value = "Disconnected"
@@ -55,60 +78,97 @@ class WebSocketManager(private val context: Context) {
     fun reconnect() {
         socketScope.launch {
             try {
+                isConnecting.set(false) // Force reset connecting state
                 webSocket?.close(1000, "Reconnecting")
                 webSocket = null
             } catch (e: Exception) { /* Ignore */ }
+
             connect()
         }
     }
 
-    fun sendMessage(message: String) {
-        socketScope.launch {
-            // Packet Loss Logic (Preserved)
-            if (isSimulatingLoss) {
-                // Drop 5% of packets
-                if (Random.nextFloat() < 0.05f) {
-                    Log.w("WebSocketManager", "Simulating 5% Packet Loss - Dropped Frame")
-                    return@launch
-                }
-            }
-
-            if (webSocket != null) {
-                // FIX: Wrap send in try-catch to prevent crashes on unstable networks
-                try {
-                    val success = webSocket?.send(message) ?: false
-                    if (!success) {
-                        Log.w("WebSocketManager", "Send returned false (queue full or closing)")
-                    }
-                } catch (e: Exception) {
-                    Log.e("WebSocketManager", "Send failed: ${e.message}")
-                    // Optional: trigger reconnect or update state if critical
-                }
+    // FIX: Phantom Command - Return Boolean status (True = Sent, False = Failed/Dropped)
+    fun sendMessage(message: String): Boolean {
+        // Packet Loss Logic
+        if (isSimulatingLoss) {
+            if (Random.nextFloat() < 0.05f) {
+                Log.w("WebSocketManager", "Simulating 5% Packet Loss - Dropped Frame")
+                return false
             }
         }
+
+        val ws = webSocket
+        if (ws != null) {
+            try {
+                val success = ws.send(message)
+                if (!success) {
+                    Log.w("WebSocketManager", "Send returned false (queue full or closing)")
+                }
+                return success
+            } catch (e: Exception) {
+                Log.e("WebSocketManager", "Send failed: ${e.message}")
+
+                // VULNERABILITY FIX 7: Immediate State Update on Write Failure.
+                // Don't wait for heartbeat timeout; inform UI immediately.
+                if (_connectionState.value == "Connected") {
+                    _connectionState.value = "Connection Failed"
+                    // Optional: Auto-trigger reconnect?
+                    // reconnect()
+                }
+                return false
+            }
+        }
+        return false
     }
 
     private fun connect() {
-        val targetUrl = determineUrl()
-        _connectionState.value = "Connecting..."
-        Log.d("WebSocketManager", "Attempting connection to: $targetUrl")
+        // VULNERABILITY FIX 6: Guard against double-entry
+        if (!isConnecting.compareAndSet(false, true)) {
+            Log.d("WebSocketManager", "Connection already in progress, skipping.")
+            return
+        }
 
-        val request = Request.Builder().url(targetUrl).build()
+        try {
+            val targetUrl = determineUrl()
+            _connectionState.value = "Connecting..."
+            Log.d("WebSocketManager", "Attempting connection to: $targetUrl")
 
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
-            override fun onOpen(webSocket: WebSocket, response: Response) {
-                _connectionState.value = "Connected"
-            }
+            val request = Request.Builder().url(targetUrl).build()
 
-            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                _connectionState.value = "Disconnected"
-            }
+            webSocket = client.newWebSocket(request, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    isConnecting.set(false) // Connection complete
+                    _connectionState.value = "Connected"
+                }
 
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                Log.e("WebSocketManager", "Connection failed: ${t.message}")
-                _connectionState.value = "Connection Failed"
-            }
-        })
+                // NEW: Handle incoming messages
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    socketScope.launch {
+                        _incomingMessages.emit(text)
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    isConnecting.set(false)
+                    _connectionState.value = "Disconnected"
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    isConnecting.set(false)
+                    Log.e("WebSocketManager", "Connection failed: ${t.message}")
+                    _connectionState.value = "Connection Failed"
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    isConnecting.set(false)
+                    _connectionState.value = "Disconnected"
+                }
+            })
+        } catch (e: Exception) {
+            isConnecting.set(false)
+            _connectionState.value = "Connection Failed"
+            Log.e("WebSocketManager", "Setup failed: ${e.message}")
+        }
     }
 
     private fun determineUrl(): String {

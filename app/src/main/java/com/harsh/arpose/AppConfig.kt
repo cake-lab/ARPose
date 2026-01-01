@@ -102,25 +102,43 @@ object AppConfig {
         )
     }
 
+    // VULNERABILITY FIX 10: Configuration Integrity
+    // Validates all values loaded from disk to prevent runtime crashes (IndexOutOfBounds)
+    // or physics violations (Scale=0) if prefs are corrupted.
     fun getActiveConfig(context: Context): ActiveRobotConfig {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+
+        val rawMapX = safeGetInt(prefs, KEY_MAP_X, 0)
+        val rawMapY = safeGetInt(prefs, KEY_MAP_Y, 1)
+        val rawMapZ = safeGetInt(prefs, KEY_MAP_Z, 2)
+
+        val rawScale = safeGetFloat(prefs, KEY_SCALE, 1.0f)
+
         return ActiveRobotConfig(
             ip = prefs.getString(KEY_ROBOT_IP, "192.168.1.55") ?: "192.168.1.55",
             port = prefs.getString(KEY_ROBOT_PORT, "8765") ?: "8765",
-            scale = safeGetFloat(prefs, KEY_SCALE, 1.0f),
+
+            // Safety: Clamp Scale to sane limits
+            scale = rawScale.coerceIn(0.01f, 10.0f),
+
             steadiness = safeGetFloat(prefs, KEY_STEADINESS, 0.3f),
-            mapX = safeGetInt(prefs, KEY_MAP_X, 0),
-            mapY = safeGetInt(prefs, KEY_MAP_Y, 1),
-            mapZ = safeGetInt(prefs, KEY_MAP_Z, 2),
+
+            // Safety: Clamp Indices to 0..2 to prevent MainViewModel crash
+            mapX = rawMapX.coerceIn(0, 2),
+            mapY = rawMapY.coerceIn(0, 2),
+            mapZ = rawMapZ.coerceIn(0, 2),
+
             invX = prefs.getBoolean(KEY_INV_X, false),
             invY = prefs.getBoolean(KEY_INV_Y, false),
             invZ = prefs.getBoolean(KEY_INV_Z, false),
+
             minX = safeGetFloat(prefs, KEY_LIM_X_MIN, DEFAULT_OMX.minX),
             maxX = safeGetFloat(prefs, KEY_LIM_X_MAX, DEFAULT_OMX.maxX),
             minY = safeGetFloat(prefs, KEY_LIM_Y_MIN, DEFAULT_OMX.minY),
             maxY = safeGetFloat(prefs, KEY_LIM_Y_MAX, DEFAULT_OMX.maxY),
             minZ = safeGetFloat(prefs, KEY_LIM_Z_MIN, DEFAULT_OMX.minZ),
             maxZ = safeGetFloat(prefs, KEY_LIM_Z_MAX, DEFAULT_OMX.maxZ),
+
             // NEW: Load Home Pose
             homeX = safeGetFloat(prefs, KEY_HOME_X, 0.0f),
             homeY = safeGetFloat(prefs, KEY_HOME_Y, 0.0f),

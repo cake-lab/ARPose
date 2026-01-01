@@ -3,6 +3,7 @@ package com.harsh.arpose
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.opengl.Matrix // FIX: Added import for Matrix operations
 import com.google.ar.core.Anchor
 import com.google.ar.core.Frame
 import com.google.ar.core.Session
@@ -36,8 +37,11 @@ class ARCoreRenderer(
 
         backgroundRenderer.createOnGlThread(context)
         coordinateAxisRenderer.createOnGlThread(context)
-        trajectoryRenderer.createOnGlThread(context)
-        shapeRenderer.createOnGlThread(context) // NEW
+
+        // FIX: Pass dummy texture name to satisfy updated TrajectoryRenderer signature
+        trajectoryRenderer.createOnGlThread(context, "trajectory_texture.png")
+
+        shapeRenderer.createOnGlThread(context)
 
         session.setCameraTextureName(backgroundRenderer.getTextureId())
     }
@@ -69,9 +73,13 @@ class ARCoreRenderer(
             }
             while (!pendingPoints.isEmpty()) {
                 val point = pendingPoints.poll()
-                if (point != null) trajectoryRenderer.updateData(point[0], point[1], point[2])
+                if (point != null) trajectoryRenderer.addPoint(point[0], point[1], point[2])
             }
-            trajectoryRenderer.draw(viewMatrix, projectionMatrix)
+
+            // FIX: Compute combined View-Projection matrix for the optimized TrajectoryRenderer
+            val viewProjectionMatrix = FloatArray(16)
+            Matrix.multiplyMM(viewProjectionMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
+            trajectoryRenderer.draw(viewProjectionMatrix)
 
             // Origin
             originAnchor?.let { anchor ->

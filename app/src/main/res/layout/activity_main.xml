@@ -118,6 +118,26 @@
                 android:progress="0"/>
         </LinearLayout>
 
+        <!-- NEW: Quick Actions (Preset Pose) -->
+        <!-- Added a distinct purple button for the 'Safe Home' preset action -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="12dp">
+
+            <Button
+                android:id="@+id/btn_piper_home"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:layout_height="50dp"
+                android:text="GO TO HOME (PRESET)"
+                android:textSize="14sp"
+                android:textStyle="bold"
+                android:backgroundTint="#673AB7"
+                android:textColor="@android:color/white"/>
+        </LinearLayout>
+
         <Button
             android:id="@+id/clutch_button"
             android:layout_width="match_parent"
