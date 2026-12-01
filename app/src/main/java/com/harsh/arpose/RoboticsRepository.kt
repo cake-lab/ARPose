@@ -20,9 +20,6 @@ class RoboticsRepository(context: Context) {
     // Scope for background processing (channel consumer)
     private val repoScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-    // VULNERABILITY FIX 4: Removed shared class-level StringBuilder to prevent potential threading issues.
-    // private val jsonBuilder = StringBuilder(512)
-
     private val poseChannel = Channel<PoseData>(Channel.CONFLATED)
 
     private data class PoseData(
@@ -34,8 +31,13 @@ class RoboticsRepository(context: Context) {
 
     val connectionState: StateFlow<String> = webSocketManager.connectionState
 
-    // NEW: Expose incoming messages for "Phantom Stop" confirmation logic
+    // LEGACY: Expose incoming generic messages (e.g. ACKs)
     val incomingMessages: SharedFlow<String> = webSocketManager.incomingMessages
+
+    // NEW: Expose the Parsed Robot State ("Hot Potato")
+    // BufferOverflow.DROP_OLDEST is handled inside WebSocketManager's Flow definition.
+    // This allows the ViewModel to latch onto the absolute latest physical robot pose.
+    val remoteRobotState: SharedFlow<RemoteRobotState> = webSocketManager.remoteRobotState
 
     init {
         repoScope.launch {
@@ -66,25 +68,25 @@ class RoboticsRepository(context: Context) {
         }
     }
 
-    // FIX: Phantom Command - Return Boolean status from direct send, or void for async loop
-    // Note: sendAndLogPose puts data into a channel for async processing.
-    // It cannot return the network result synchronously for high-frequency data.
-    // However, for single-shot commands (like Home), we might want a direct path or just log.
-    // Given the requirement "sendHomeCommand" needs feedback, we add a synchronous method for critical commands.
-
     fun sendAndLogPose(pose: Pose, timestampNs: Long, shouldSendNetwork: Boolean, gripper: Float = 0.0f) {
         if (repoScope.isActive) {
             poseChannel.trySend(PoseData(pose, timestampNs, shouldSendNetwork, gripper))
         }
     }
 
-    // NEW: Synchronous send for critical commands (like Home) to ensure "Success" UI is real
+    /** Gripper-only update, independent of the clutch. Returns false if not sent (e.g. disconnected). */
+    fun sendGripper(value: Float): Boolean {
+        val msg = GripperMessage.json(value) ?: return false
+        return webSocketManager.sendMessage(msg)
+    }
+
+    // Synchronous send for critical commands (like Home) to ensure "Success" UI is real
     fun sendPoseSynchronous(pose: Pose, timestampNs: Long, gripper: Float = 0.0f): Boolean {
         val t = pose.translation
         val q = pose.rotationQuaternion
         val timeSec = timestampNs / 1_000_000_000.0
 
-        // Build JSON locally to avoid threading issues (Fix 4 applied here as well)
+        // Build JSON locally to avoid threading issues
         val json = StringBuilder(512)
         json.append("{\"position\":{\"x\":")
         json.append(safeFormat(t[0])) // VULNERABILITY FIX 3: Use safeFormat

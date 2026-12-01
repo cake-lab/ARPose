@@ -48,6 +48,12 @@ class SettingsActivity : AppCompatActivity() {
         val etHomeY = findViewById<EditText>(R.id.et_home_y)
         val etHomeZ = findViewById<EditText>(R.id.et_home_z)
 
+        // NEW: Home Orientation Inputs
+        val etHomeQx = findViewById<EditText>(R.id.et_home_qx)
+        val etHomeQy = findViewById<EditText>(R.id.et_home_qy)
+        val etHomeQz = findViewById<EditText>(R.id.et_home_qz)
+        val etHomeQw = findViewById<EditText>(R.id.et_home_qw)
+
         val etScale = findViewById<EditText>(R.id.et_scale)
         val spinMapX = findViewById<Spinner>(R.id.spin_map_x)
         val spinMapY = findViewById<Spinner>(R.id.spin_map_y)
@@ -56,6 +62,10 @@ class SettingsActivity : AppCompatActivity() {
         val cbInvY = findViewById<CheckBox>(R.id.cb_inv_y)
         val cbInvZ = findViewById<CheckBox>(R.id.cb_inv_z)
         val btnSave = findViewById<Button>(R.id.btn_save)
+        val cbMounted = findViewById<CheckBox>(R.id.cb_mounted)
+        val etMountedServer = findViewById<EditText>(R.id.et_mounted_server)
+        cbMounted.isChecked = prefs.getBoolean(com.harsh.arpose.mounted.MountedActivity.PREF_MODE, false)
+        etMountedServer.setText(prefs.getString(com.harsh.arpose.mounted.MountedActivity.PREF_SERVER, com.harsh.arpose.mounted.LaunchConfig.DEFAULT_SERVER))
 
         val robotModes = RobotMode.values().map { it.label }
         val modeAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, robotModes)
@@ -84,31 +94,13 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        // Load Values
-        etIp.setText(prefs.getString(AppConfig.KEY_ROBOT_IP, "192.168.1.55"))
-        etPort.setText(prefs.getString(AppConfig.KEY_ROBOT_PORT, "8765"))
-
-        val savedModeName = prefs.getString(AppConfig.KEY_ROBOT_MODE, RobotMode.OMX.name)
-        val modeIndex = RobotMode.values().indexOfFirst { it.name == savedModeName }
-        spinRobot.setSelection(if (modeIndex != -1) modeIndex else 0)
-
-        // Fix: Use Locale.US for formatting to ensure dots are used
         fun setFloatText(et: EditText, value: Float) {
-            et.setText(String.format(Locale.US, "%.2f", value))
+            et.setText(String.format(Locale.US, "%.3f", value))
         }
 
-        setFloatText(etMinX, safeGetFloat(AppConfig.KEY_LIM_X_MIN, AppConfig.DEFAULT_OMX.minX))
-        setFloatText(etMaxX, safeGetFloat(AppConfig.KEY_LIM_X_MAX, AppConfig.DEFAULT_OMX.maxX))
-        setFloatText(etMinY, safeGetFloat(AppConfig.KEY_LIM_Y_MIN, AppConfig.DEFAULT_OMX.minY))
-        setFloatText(etMaxY, safeGetFloat(AppConfig.KEY_LIM_Y_MAX, AppConfig.DEFAULT_OMX.maxY))
-        setFloatText(etMinZ, safeGetFloat(AppConfig.KEY_LIM_Z_MIN, AppConfig.DEFAULT_OMX.minZ))
-        setFloatText(etMaxZ, safeGetFloat(AppConfig.KEY_LIM_Z_MAX, AppConfig.DEFAULT_OMX.maxZ))
-
-        // NEW: Load Home Pose
-        setFloatText(etHomeX, safeGetFloat(AppConfig.KEY_HOME_X, 0.0f))
-        setFloatText(etHomeY, safeGetFloat(AppConfig.KEY_HOME_Y, 0.0f))
-        setFloatText(etHomeZ, safeGetFloat(AppConfig.KEY_HOME_Z, 0.0f))
-
+        // Global Settings
+        etIp.setText(prefs.getString(AppConfig.KEY_ROBOT_IP, "192.168.1.55"))
+        etPort.setText(prefs.getString(AppConfig.KEY_ROBOT_PORT, "8765"))
         setFloatText(etScale, safeGetFloat(AppConfig.KEY_SCALE, 1.0f))
 
         spinMapX.setSelection(safeGetInt(AppConfig.KEY_MAP_X, 0))
@@ -119,18 +111,39 @@ class SettingsActivity : AppCompatActivity() {
         cbInvY.isChecked = prefs.getBoolean(AppConfig.KEY_INV_Y, false)
         cbInvZ.isChecked = prefs.getBoolean(AppConfig.KEY_INV_Z, false)
 
+        val savedModeName = prefs.getString(AppConfig.KEY_ROBOT_MODE, RobotMode.OMX.name)
+        val modeIndex = RobotMode.values().indexOfFirst { it.name == savedModeName }
+        spinRobot.setSelection(if (modeIndex != -1) modeIndex else 0)
+
+        // Function to populate Robot-Specific Fields
+        fun populateRobotFields(mode: RobotMode) {
+            val config = AppConfig.getSavedRobotConfig(this@SettingsActivity, mode)
+
+            setFloatText(etMinX, config.minX)
+            setFloatText(etMaxX, config.maxX)
+            setFloatText(etMinY, config.minY)
+            setFloatText(etMaxY, config.maxY)
+            setFloatText(etMinZ, config.minZ)
+            setFloatText(etMaxZ, config.maxZ)
+
+            setFloatText(etHomeX, config.homeX)
+            setFloatText(etHomeY, config.homeY)
+            setFloatText(etHomeZ, config.homeZ)
+
+            setFloatText(etHomeQx, config.homeQx)
+            setFloatText(etHomeQy, config.homeQy)
+            setFloatText(etHomeQz, config.homeQz)
+            setFloatText(etHomeQw, config.homeQw)
+        }
+
+        // Initial Population
+        populateRobotFields(RobotMode.values().getOrElse(modeIndex) { RobotMode.OMX })
+
         spinRobot.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                if (view != null && parent?.tag == "initialized") {
+                if (parent?.tag == "initialized") {
                     val mode = RobotMode.values()[position]
-                    val config = AppConfig.getSavedRobotConfig(this@SettingsActivity, mode)
-
-                    setFloatText(etMinX, config.minX)
-                    setFloatText(etMaxX, config.maxX)
-                    setFloatText(etMinY, config.minY)
-                    setFloatText(etMaxY, config.maxY)
-                    setFloatText(etMinZ, config.minZ)
-                    setFloatText(etMaxZ, config.maxZ)
+                    populateRobotFields(mode)
                 }
                 parent?.tag = "initialized"
             }
@@ -139,87 +152,63 @@ class SettingsActivity : AppCompatActivity() {
 
         btnSave.setOnClickListener {
             try {
-                // VULNERABILITY FIX 9: Input Validation
-                // 1. IP Validation
+                // Input Validation
                 val ip = etIp.text.toString().trim()
-                // Patterns.IP_ADDRESS matches IPv4 and IPv6
                 if (ip.isEmpty() || !Patterns.IP_ADDRESS.matcher(ip).matches()) {
-                    etIp.error = "Invalid IP Address"
-                    etIp.requestFocus()
+                    etIp.error = "Invalid IP"
                     return@setOnClickListener
                 }
 
-                // 2. Port Validation (Range 1-65535)
                 val portStr = etPort.text.toString().trim()
-                val port = portStr.toIntOrNull()
-                if (port == null || port < 1 || port > 65535) {
-                    etPort.error = "Invalid Port (1-65535)"
-                    etPort.requestFocus()
+                if (portStr.toIntOrNull() == null) {
+                    etPort.error = "Invalid Port"
                     return@setOnClickListener
                 }
 
-                // 3. Helper for Float Validation
-                // FIX: Added default value for 'name' parameter to fix compilation error
-                fun getValidFloat(et: EditText, min: Float = -100f, max: Float = 100f, name: String = "Value"): Float? {
+                fun getValidFloat(et: EditText): Float? {
                     val raw = et.text.toString().toFloatOrNull()
-                    if (raw == null) {
-                        et.error = "$name: Invalid Number"
-                        return null
-                    }
-                    if (raw < min || raw > max) {
-                        et.error = "$name Range: $min to $max"
-                        return null
-                    }
+                    if (raw == null) et.error = "Invalid"
                     return raw
                 }
 
-                // 4. Scale Safety (Prevent 0 or excessive values)
-                val scale = getValidFloat(etScale, 0.01f, 10.0f, "Scale")
-                if (scale == null) return@setOnClickListener
+                fun getQuaternion(et: EditText, def: Float): Float {
+                    return et.text.toString().toFloatOrNull() ?: def
+                }
 
-                // 5. Limits Integrity (Min < Max)
+                val scale = getValidFloat(etScale) ?: return@setOnClickListener
                 val xMin = getValidFloat(etMinX) ?: return@setOnClickListener
                 val xMax = getValidFloat(etMaxX) ?: return@setOnClickListener
-                if (xMin >= xMax) {
-                    etMinX.error = "Min must be < Max"
-                    return@setOnClickListener
-                }
-
                 val yMin = getValidFloat(etMinY) ?: return@setOnClickListener
                 val yMax = getValidFloat(etMaxY) ?: return@setOnClickListener
-                if (yMin >= yMax) {
-                    etMinY.error = "Min must be < Max"
-                    return@setOnClickListener
-                }
-
                 val zMin = getValidFloat(etMinZ) ?: return@setOnClickListener
                 val zMax = getValidFloat(etMaxZ) ?: return@setOnClickListener
-                if (zMin >= zMax) {
-                    etMinZ.error = "Min must be < Max"
-                    return@setOnClickListener
-                }
 
-                // 6. Home Pose (Just basic number check)
                 val hX = getValidFloat(etHomeX) ?: return@setOnClickListener
                 val hY = getValidFloat(etHomeY) ?: return@setOnClickListener
                 val hZ = getValidFloat(etHomeZ) ?: return@setOnClickListener
 
+                val hQx = getQuaternion(etHomeQx, 0f)
+                val hQy = getQuaternion(etHomeQy, 0f)
+                val hQz = getQuaternion(etHomeQz, 0f)
+                val hQw = getQuaternion(etHomeQw, 1f)
+
+                val mountedServer = etMountedServer.text.toString().trim()
+                if (mountedServer.isNotEmpty() && !mountedServer.startsWith("ws://") && !mountedServer.startsWith("wss://")) {
+                    etMountedServer.error = "Must start with ws:// or wss://"
+                    return@setOnClickListener
+                }
+
                 // --- SAVING ---
                 val editor = prefs.edit()
+                editor.putBoolean(com.harsh.arpose.mounted.MountedActivity.PREF_MODE, cbMounted.isChecked)
+                if (mountedServer.isNotEmpty()) editor.putString(com.harsh.arpose.mounted.MountedActivity.PREF_SERVER, mountedServer)
                 editor.putString(AppConfig.KEY_ROBOT_IP, ip)
                 editor.putString(AppConfig.KEY_ROBOT_PORT, portStr)
 
                 val selectedMode = RobotMode.values().getOrElse(spinRobot.selectedItemPosition) { RobotMode.OMX }
                 editor.putString(AppConfig.KEY_ROBOT_MODE, selectedMode.name)
 
-                editor.putFloat(AppConfig.KEY_LIM_X_MIN, xMin)
-                editor.putFloat(AppConfig.KEY_LIM_X_MAX, xMax)
-                editor.putFloat(AppConfig.KEY_LIM_Y_MIN, yMin)
-                editor.putFloat(AppConfig.KEY_LIM_Y_MAX, yMax)
-                editor.putFloat(AppConfig.KEY_LIM_Z_MIN, zMin)
-                editor.putFloat(AppConfig.KEY_LIM_Z_MAX, zMax)
-
-                // Save to Mode Specific config as well
+                // Save Limits using Robot-Specific Keys
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_X_MIN, selectedMode), xMin)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_X_MAX, selectedMode), xMax)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Y_MIN, selectedMode), yMin)
@@ -227,11 +216,18 @@ class SettingsActivity : AppCompatActivity() {
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Z_MIN, selectedMode), zMin)
                 editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_LIM_Z_MAX, selectedMode), zMax)
 
-                // NEW: Save Home Pose
-                editor.putFloat(AppConfig.KEY_HOME_X, hX)
-                editor.putFloat(AppConfig.KEY_HOME_Y, hY)
-                editor.putFloat(AppConfig.KEY_HOME_Z, hZ)
+                // Save Home Pose using Robot-Specific Keys
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_X, selectedMode), hX)
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_Y, selectedMode), hY)
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_Z, selectedMode), hZ)
 
+                // Save Home Orientation using Robot-Specific Keys
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_QX, selectedMode), hQx)
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_QY, selectedMode), hQy)
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_QZ, selectedMode), hQz)
+                editor.putFloat(AppConfig.getModeKey(AppConfig.KEY_HOME_QW, selectedMode), hQw)
+
+                // Save Global settings
                 editor.putFloat(AppConfig.KEY_SCALE, scale)
                 editor.putInt(AppConfig.KEY_MAP_X, spinMapX.selectedItemPosition)
                 editor.putInt(AppConfig.KEY_MAP_Y, spinMapY.selectedItemPosition)
@@ -241,7 +237,12 @@ class SettingsActivity : AppCompatActivity() {
                 editor.putBoolean(AppConfig.KEY_INV_Z, cbInvZ.isChecked)
 
                 if (editor.commit()) {
-                    Toast.makeText(this, "Settings Saved", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Profile Saved for ${selectedMode.label}", Toast.LENGTH_SHORT).show()
+                    if (cbMounted.isChecked) {
+                        // MainActivity forwards to the Mounted Recorder in onCreate; CLEAR_TOP recreates it.
+                        startActivity(android.content.Intent(this, MainActivity::class.java)
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP))
+                    }
                     finish()
                 } else {
                     Toast.makeText(this, "Failed to write settings", Toast.LENGTH_LONG).show()

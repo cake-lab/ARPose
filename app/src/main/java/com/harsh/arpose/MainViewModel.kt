@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.sqrt
 
 data class UiState(
@@ -58,37 +60,62 @@ class MainViewModel(
 
     // Protected State
     private val stateMutex = Mutex()
-    private var robotHomePose = floatArrayOf(0f, 0f, 0f)
+
+    // Flag to block AR updates while Homing
+    private val isHoming = AtomicBoolean(false)
 
     @Volatile
     private var startRosPosition: FloatArray? = null
+
+    @Volatile
+    private var rotationOffset: FloatArray? = null
+
     private var lastFrozenPose: Pose? = null
     private var activeConfig: ActiveRobotConfig? = null
 
-    // Safety: Velocity Cap
+    @Volatile
+    private var latestRemoteState: RemoteRobotState? = null
+
     private var lastSentTarget: Pose? = null
-
-    // NEW: Velocity Deadlock Counter (Vuln 2 Fix)
     private var consecutiveVelocityViolations = 0
-
-    // VULNERABILITY FIX 2: Frame Counter for Glitch Detection
     private var framesProcessed = 0
 
     private val pendingUnclutch = AtomicBoolean(false)
     private val isClutchEngagedAtomic = AtomicBoolean(false)
 
+    // Real-time gripper: sent on slider change regardless of clutch, max 20 Hz with trailing send
+    private var lastGripperSentValue: Float? = null
+    private var lastGripperSentMs = 0L
+    private var gripperSendJob: kotlinx.coroutines.Job? = null
+    private val gripperMinIntervalMs = 50L
+    private val gripperRetryMs = 150L
+
     companion object {
         private val STEADY_TIME_MS = 1500L
-        private const val VELOCITY_CAP_METERS = 0.15f // 15cm per frame limit
+        private const val VELOCITY_CAP_METERS = 0.15f
     }
 
     init {
         viewModelScope.launch {
-            repository.connectionState.collect { status ->
-                handleConnectionChange(status)
-            }
+            repository.connectionState.collect { status -> handleConnectionChange(status) }
+        }
+        viewModelScope.launch {
+            repository.remoteRobotState.collect { state -> latestRemoteState = state }
         }
         refreshConfig()
+    }
+
+    // Helper to ensure Quaternions are unit length (length = 1.0)
+    private fun normalizeQuaternion(q: FloatArray) {
+        val len = sqrt(q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3])
+        if (len > 0.0001f) {
+            q[0] /= len
+            q[1] /= len
+            q[2] /= len
+            q[3] /= len
+        } else {
+            q[0] = 0f; q[1] = 0f; q[2] = 0f; q[3] = 1f
+        }
     }
 
     fun onResume() {
@@ -104,17 +131,13 @@ class MainViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        Log.i("MainViewModel", "onCleared: Cleanup.")
         repository.cleanup()
     }
 
     private fun refreshConfig() {
         val config = AppConfig.getActiveConfig(getApplication())
         activeConfig = config
-
-        // No lock needed for simple assignment, but good practice if home pose changes dynamically
-        robotHomePose[0] = config.homeX
-        robotHomePose[1] = config.homeY
-        robotHomePose[2] = config.homeZ
 
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(getApplication())
         val mode = prefs.getString(AppConfig.KEY_ROBOT_MODE, "OMX") ?: "OMX"
@@ -130,15 +153,12 @@ class MainViewModel(
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(getApplication())
         val editor = prefs.edit()
         editor.putString(AppConfig.KEY_ROBOT_MODE, mode.name)
-        val config = AppConfig.getSavedRobotConfig(getApplication(), mode)
-        editor.putFloat(AppConfig.KEY_LIM_X_MIN, config.minX)
-        editor.putFloat(AppConfig.KEY_LIM_X_MAX, config.maxX)
-        editor.putFloat(AppConfig.KEY_LIM_Y_MIN, config.minY)
-        editor.putFloat(AppConfig.KEY_LIM_Y_MAX, config.maxY)
-        editor.putFloat(AppConfig.KEY_LIM_Z_MIN, config.minZ)
-        editor.putFloat(AppConfig.KEY_LIM_Z_MAX, config.maxZ)
+        // Note: Individual Limits Saving removed from here as SettingsActivity handles it per mode.
+        // We just save the mode and reload.
         editor.apply()
+
         refreshConfig()
+
         if (_uiState.value.appState == AppState.ROBOT_SELECTION) {
             if (_uiState.value.connectionStatus == "Connected") {
                 transitionTo(AppState.WAITING_FOR_STEADY)
@@ -151,16 +171,9 @@ class MainViewModel(
     fun setClutch(engaged: Boolean, currentArPose: Pose?, originPose: Pose?) {
         val wasEngaged = _uiState.value.isClutchEngaged
         _uiState.value = _uiState.value.copy(isClutchEngaged = engaged)
-
         isClutchEngagedAtomic.set(engaged)
-
-        if (wasEngaged != engaged) {
-            hapticManager.vibrateClick()
-        }
-
-        if (!wasEngaged && engaged) {
-            pendingUnclutch.set(true)
-        }
+        if (wasEngaged != engaged) hapticManager.vibrateClick()
+        if (!wasEngaged && engaged) pendingUnclutch.set(true)
     }
 
     fun setGripperValue(value: Float) {
@@ -168,6 +181,32 @@ class MainViewModel(
             if (_uiState.value.gripperValue != value) hapticManager.vibrateClick()
         }
         _uiState.value = _uiState.value.copy(gripperValue = value)
+        scheduleGripperSend()
+    }
+
+    private fun scheduleGripperSend() {
+        val state = _uiState.value
+        val isArmRobot = state.currentRobotLabel == "PIPER" || state.currentRobotLabel == "OMX"
+        if (state.isDevMode || !isArmRobot) return
+        gripperSendJob?.cancel()
+        val wait = (lastGripperSentMs + gripperMinIntervalMs - System.currentTimeMillis()).coerceAtLeast(0L)
+        gripperSendJob = viewModelScope.launch {
+            if (wait > 0) delay(wait)
+            // Keep retrying until the latest value is delivered (or superseded/cancelled), so a
+            // transient send failure never leaves the robot out of sync until the next slider move.
+            while (isActive) {
+                val cur = _uiState.value
+                if (cur.isDevMode || !(cur.currentRobotLabel == "PIPER" || cur.currentRobotLabel == "OMX")) return@launch
+                val v = cur.gripperValue  // latest value at send time (trailing send)
+                if (v == lastGripperSentValue) return@launch
+                if (repository.sendGripper(v)) {
+                    lastGripperSentValue = v
+                    lastGripperSentMs = System.currentTimeMillis()
+                    return@launch
+                }
+                delay(gripperRetryMs)
+            }
+        }
     }
 
     fun togglePositionTracking(enabled: Boolean) {
@@ -186,22 +225,15 @@ class MainViewModel(
             repository.disconnect()
             transitionTo(AppState.WAITING_FOR_STEADY)
         } else {
-            // Must run in coroutine to support Mutex lock in resetSystem
-            viewModelScope.launch {
-                resetSystem()
-            }
+            viewModelScope.launch { resetSystem() }
         }
     }
 
     fun onResetClicked() {
         hapticManager.vibrateClick()
-        // Must run in coroutine to support Mutex lock in resetSystem
-        viewModelScope.launch {
-            resetSystem()
-        }
+        viewModelScope.launch { resetSystem() }
     }
 
-    // NEW: Support for Step 2 (UX Navigation) - Graceful Disconnect
     fun disconnect() {
         viewModelScope.launch {
             repository.disconnect()
@@ -209,6 +241,7 @@ class MainViewModel(
             stateMutex.withLock {
                 lastFrozenPose = null
                 startRosPosition = null
+                rotationOffset = null
                 lastSentTarget = null
                 framesProcessed = 0
                 consecutiveVelocityViolations = 0
@@ -217,145 +250,72 @@ class MainViewModel(
         }
     }
 
-    // FIX 1: Race Condition (Mutex implemented)
-    // PHASE 1 FIX: False Positive Network Confirmation (Safety Timeout implemented)
-    // VULN 1 FIX: "Phantom Stop" - Now waits for explicit ACK
+    // TASK 4: SUSTAINED HOME COMMAND
     fun sendHomeCommand() {
-        // Launch in IO to avoid blocking UI, but protect state with Mutex
-        viewModelScope.launch(Dispatchers.IO) {
+        val config = activeConfig ?: return
 
-            // 1. Notify User "Sending..." immediately
+        viewModelScope.launch(Dispatchers.IO) {
+            // 1. Enter Homing Mode (Blocks AR updates)
+            isHoming.set(true)
+
             withContext(Dispatchers.Main) {
+                // FORCE UNCLUTCH and UI Feedback
                 _uiState.value = _uiState.value.copy(
-                    poseText = "Sending Home Command...",
-                    orientationText = "Waiting for ACK..."
+                    poseText = "HOMING...",
+                    orientationText = "Hold Steady",
+                    isClutchEngaged = false
                 )
-                Toast.makeText(getApplication(), "Sending Home Command...", Toast.LENGTH_SHORT).show()
+                isClutchEngagedAtomic.set(false)
+                Toast.makeText(getApplication(), "Homing...", Toast.LENGTH_SHORT).show()
             }
 
+            // 2. Load Home Pose from Configuration
+            val homePos = floatArrayOf(config.homeX, config.homeY, config.homeZ)
+            val homeRot = floatArrayOf(config.homeQx, config.homeQy, config.homeQz, config.homeQw)
+            normalizeQuaternion(homeRot)
+
+            val homePose = Pose(homePos, homeRot)
+
+            // 3. Reset Internal State
             stateMutex.withLock {
                 startRosPosition = null
-                lastFrozenPose = null
+                rotationOffset = null
+                lastFrozenPose = homePose
                 pendingUnclutch.set(false)
-                lastSentTarget = null // Reset velocity history
-                framesProcessed = 0   // FIX 2: Reset counter
-                consecutiveVelocityViolations = 0 // Reset Deadlock counter
-            }
-
-            val homePose = Pose(robotHomePose, floatArrayOf(0f, 0f, 0f, 1f))
-
-            val sentToSocket = repository.sendPoseSynchronous(
-                pose = homePose,
-                timestampNs = System.nanoTime(),
-                gripper = _uiState.value.gripperValue
-            )
-
-            if (!sentToSocket) {
-                withContext(Dispatchers.Main) {
-                    hapticManager.vibrateWarning()
-                    _uiState.value = _uiState.value.copy(
-                        poseText = "HOME Failed!",
-                        orientationText = "Network Error"
-                    )
-                    Toast.makeText(getApplication(), "Error: Failed to send command", Toast.LENGTH_SHORT).show()
-                }
-                return@launch
-            }
-
-            // 2. Safety Timeout: Wait for explicit ACK
-            // VULN 1 FIX: Replaced delay(500) with withTimeout(2000) listening for "ack": "HOME"
-            try {
-                withTimeout(2000) {
-                    repository.incomingMessages.first { msg ->
-                        msg.contains("\"ack\": \"HOME\"") || msg.contains("\"ack\":\"HOME\"")
-                    }
-                }
-
-                // If we get here, we found the ACK
-                withContext(Dispatchers.Main) {
-                    hapticManager.vibrateSuccess()
-                    _uiState.value = _uiState.value.copy(
-                        poseText = "Sent HOME Command (Confirmed)",
-                        orientationText = "Resetting..."
-                    )
-                    Toast.makeText(getApplication(), "Home Command Acknowledged", Toast.LENGTH_SHORT).show()
-                }
-
-            } catch (e: TimeoutCancellationException) {
-                // Timeout fired - No ACK received
-                withContext(Dispatchers.Main) {
-                    hapticManager.vibrateWarning()
-                    _uiState.value = _uiState.value.copy(
-                        poseText = "HOME Timeout!",
-                        orientationText = "No ACK Received"
-                    )
-                    Toast.makeText(getApplication(), "Warning: No confirmation from robot", Toast.LENGTH_LONG).show()
-                }
-            } catch (e: Exception) {
-                // Generic error (e.g. flow collection failed)
-                withContext(Dispatchers.Main) {
-                    hapticManager.vibrateWarning()
-                    _uiState.value = _uiState.value.copy(poseText = "Error", orientationText = e.localizedMessage ?: "Unknown")
-                }
-            }
-        }
-    }
-
-    // NEW: "Quick Action" System - Send Specific Preset Pose
-    // Adheres to Golden Rules: Additive, Safety Checked, Sequential Execution
-    fun sendPresetPose(pos: FloatArray, rot: FloatArray) {
-        viewModelScope.launch(Dispatchers.IO) {
-            // 1. Notify User via UI (Immediate Feedback)
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    poseText = "Moving to Preset...",
-                    orientationText = "..."
-                )
-            }
-
-            // 2. Thread-Safe Execution (Interrupts AR Loop gracefully)
-            stateMutex.withLock {
-                // Reset Safety Counters so the jump to preset doesn't trigger "Teleportation" safety
+                lastSentTarget = null
                 framesProcessed = 0
                 consecutiveVelocityViolations = 0
+            }
 
-                val presetPose = Pose(pos, rot)
+            // 4. Sustained Loop (2 Seconds)
+            val startTime = System.currentTimeMillis()
+            var loopSuccess = true
 
-                // 3. Network Execute (Drop-in Replacement for sendPoseSynchronous)
+            while (System.currentTimeMillis() - startTime < 2000 && isActive) {
                 val sent = repository.sendPoseSynchronous(
-                    pose = presetPose,
+                    pose = homePose,
                     timestampNs = System.nanoTime(),
                     gripper = _uiState.value.gripperValue
                 )
+                if (!sent) loopSuccess = false
+                delay(30) // ~33Hz update rate
+            }
 
-                if (sent) {
-                    // 4. Re-Latch Logic (Crucial for Smooth Resumption)
-                    // We update lastFrozenPose to the preset.
-                    // We set startRosPosition to null to force a reset.
-                    // We set pendingUnclutch to TRUE to force the logic to "calculate offset from preset"
-                    // instead of "snap to home".
-                    lastFrozenPose = presetPose
-                    lastSentTarget = presetPose // Update velocity history
-                    startRosPosition = null // Clear relative anchor
-                    pendingUnclutch.set(true) // Force "Re-Latch" calculation
+            isHoming.set(false) // Release lock
 
-                    withContext(Dispatchers.Main) {
-                        hapticManager.vibrateSuccess()
-                        _uiState.value = _uiState.value.copy(
-                            poseText = "Preset Reached",
-                            orientationText = "Ready"
-                        )
-                        Toast.makeText(getApplication(), "Moved to Preset Position", Toast.LENGTH_SHORT).show()
-                    }
+            withContext(Dispatchers.Main) {
+                if (loopSuccess) {
+                    hapticManager.vibrateSuccess()
+                    _uiState.value = _uiState.value.copy(
+                        poseText = "HOME REACHED",
+                        orientationText = "Ready"
+                    )
                 } else {
-                    withContext(Dispatchers.Main) {
-                        hapticManager.vibrateWarning()
-                        _uiState.value = _uiState.value.copy(
-                            poseText = "Preset Failed!",
-                            orientationText = "Network Error"
-                        )
-                        Toast.makeText(getApplication(), "Failed to send Preset", Toast.LENGTH_SHORT).show()
-                    }
+                    hapticManager.vibrateWarning()
+                    _uiState.value = _uiState.value.copy(
+                        poseText = "HOME INCOMPLETE",
+                        orientationText = "Network Issues"
+                    )
                 }
             }
         }
@@ -371,6 +331,9 @@ class MainViewModel(
     }
 
     fun processFrame(cameraPose: Pose, timestampNs: Long, originAnchorPose: Pose?) {
+        // CRITICAL FIX: Block updates if Homing loop is running
+        if (isHoming.get()) return
+
         val currentState = _uiState.value.appState
         if (currentState == AppState.PAUSED_TRACKING_LOST) {
             transitionTo(AppState.OPERATING)
@@ -381,7 +344,6 @@ class MainViewModel(
             AppState.SETTING_ORIGIN -> handleOriginSetting()
             AppState.OPERATING -> {
                 if (originAnchorPose != null) {
-                    // Launch coroutine to allow Mutex locking
                     viewModelScope.launch {
                         stateMutex.withLock {
                             handleOperatingMode(cameraPose, originAnchorPose, timestampNs)
@@ -393,45 +355,128 @@ class MainViewModel(
         }
     }
 
-    // FIX 2: Velocity Cap implemented inside this function
+    private fun isIdentityRot(q: FloatArray): Boolean {
+        return abs(q[0]) < 1e-3 && abs(q[1]) < 1e-3 && abs(q[2]) < 1e-3 && abs(q[3] - 1f) < 1e-3
+    }
+
     private fun handleOperatingMode(cameraPose: Pose, anchorPose: Pose, timestampNs: Long) {
         val config = activeConfig ?: return
         val state = _uiState.value
 
+        // Robot Specific Home Pose used for offsets
+        val homeX = config.homeX
+        val homeY = config.homeY
+        val homeZ = config.homeZ
+        val homeRot = floatArrayOf(config.homeQx, config.homeQy, config.homeQz, config.homeQw)
+
         val relativePose = anchorPose.inverse().compose(cameraPose)
         val currentRosPos = PoseUtils.rotateVector(arToRosRotation, relativePose.translation)
 
+        val relativeRotationAR = relativePose.rotationQuaternion
+        val arToRosRotationInverse = PoseUtils.inverse(arToRosRotation)
+        val tempRotation = PoseUtils.multiply(arToRosRotation, relativeRotationAR)
+        val currentRosRot = PoseUtils.multiply(tempRotation, arToRosRotationInverse)
+
         if (startRosPosition == null) {
             startRosPosition = currentRosPos.clone()
-            framesProcessed = 0 // Ensure counter starts clean
+            rotationOffset = null
+            framesProcessed = 0
             consecutiveVelocityViolations = 0
+
+            val remote = latestRemoteState
+            if (remote != null) {
+                val remoteRot = remote.pose.rotationQuaternion
+                val currentRotInverse = PoseUtils.inverse(currentRosRot)
+                rotationOffset = PoseUtils.multiply(remoteRot, currentRotInverse)
+                lastFrozenPose = remote.pose
+            }
         }
 
-        if (pendingUnclutch.compareAndSet(true, false) && lastFrozenPose != null) {
-            startRosPosition!![0] = robotHomePose[0] + currentRosPos[0] - lastFrozenPose!!.tx()
-            startRosPosition!![1] = robotHomePose[1] + currentRosPos[1] - lastFrozenPose!!.ty()
-            startRosPosition!![2] = robotHomePose[2] + currentRosPos[2] - lastFrozenPose!!.tz()
+        if (pendingUnclutch.compareAndSet(true, false)) {
+            val remote = latestRemoteState
+
+            if (remote != null) {
+                startRosPosition!![0] = homeX + currentRosPos[0] - remote.pose.tx()
+                startRosPosition!![1] = homeY + currentRosPos[1] - remote.pose.ty()
+                startRosPosition!![2] = homeZ + currentRosPos[2] - remote.pose.tz()
+
+                val remoteRot = remote.pose.rotationQuaternion
+                val currentRotInverse = PoseUtils.inverse(currentRosRot)
+                rotationOffset = PoseUtils.multiply(remoteRot, currentRotInverse)
+
+                lastFrozenPose = remote.pose
+                framesProcessed = 0
+                consecutiveVelocityViolations = 0
+
+            } else if (lastFrozenPose != null) {
+                startRosPosition!![0] = homeX + currentRosPos[0] - lastFrozenPose!!.tx()
+                startRosPosition!![1] = homeY + currentRosPos[1] - lastFrozenPose!!.ty()
+                startRosPosition!![2] = homeZ + currentRosPos[2] - lastFrozenPose!!.tz()
+
+                val lastRot = lastFrozenPose!!.rotationQuaternion
+                val currentRotInverse = PoseUtils.inverse(currentRosRot)
+                rotationOffset = PoseUtils.multiply(lastRot, currentRotInverse)
+            }
         }
 
         var targetX: Float
         var targetY: Float
         var targetZ: Float
+        var targetRot: FloatArray
 
-        val isClutchedMoving = if (state.currentRobotLabel == "PIPER") isClutchEngagedAtomic.get() else true
+        // UNIFIED LOGIC: Use generic robot label logic.
+        // Piper and OMX both act as "Arm" robots requiring Clutch.
+        val isArmRobot = state.currentRobotLabel == "PIPER" || state.currentRobotLabel == "OMX"
+        val isClutched = isClutchEngagedAtomic.get()
+        val isMaster = if (isArmRobot) isClutched else true
 
-        if (isClutchedMoving) {
-            targetX = robotHomePose[0] + (currentRosPos[0] - startRosPosition!![0])
-            targetY = robotHomePose[1] + (currentRosPos[1] - startRosPosition!![1])
-            targetZ = robotHomePose[2] + (currentRosPos[2] - startRosPosition!![2])
+        if (isMaster) {
+            targetX = homeX + (currentRosPos[0] - startRosPosition!![0])
+            targetY = homeY + (currentRosPos[1] - startRosPosition!![1])
+            targetZ = homeZ + (currentRosPos[2] - startRosPosition!![2])
+
+            if (state.isOrientationTracking) {
+                if (rotationOffset == null) {
+                    if (lastFrozenPose != null) {
+                        val lastRot = lastFrozenPose!!.rotationQuaternion
+                        val currentRotInverse = PoseUtils.inverse(currentRosRot)
+                        rotationOffset = PoseUtils.multiply(lastRot, currentRotInverse)
+                    } else if (latestRemoteState != null) {
+                        val remoteRot = latestRemoteState!!.pose.rotationQuaternion
+                        val currentRotInverse = PoseUtils.inverse(currentRosRot)
+                        rotationOffset = PoseUtils.multiply(remoteRot, currentRotInverse)
+                    }
+                }
+
+                val baseOffset = rotationOffset ?: floatArrayOf(0f, 0f, 0f, 1f)
+                targetRot = PoseUtils.multiply(baseOffset, currentRosRot)
+            } else {
+                targetRot = homeRot
+            }
+
         } else {
-            targetX = lastFrozenPose?.tx() ?: 0f
-            targetY = lastFrozenPose?.ty() ?: 0f
-            targetZ = lastFrozenPose?.tz() ?: 0f
+            // PASSIVE / UNCLUTCHED
+            val remote = latestRemoteState
+            if (remote != null && isArmRobot) {
+                targetX = remote.pose.tx()
+                targetY = remote.pose.ty()
+                targetZ = remote.pose.tz()
+
+                val remoteRot = remote.pose.rotationQuaternion
+                if (isIdentityRot(remoteRot) && lastFrozenPose != null && !isIdentityRot(lastFrozenPose!!.rotationQuaternion)) {
+                    targetRot = lastFrozenPose!!.rotationQuaternion
+                } else {
+                    targetRot = remoteRot
+                }
+            } else {
+                targetX = lastFrozenPose?.tx() ?: 0f
+                targetY = lastFrozenPose?.ty() ?: 0f
+                targetZ = lastFrozenPose?.tz() ?: 0f
+                targetRot = lastFrozenPose?.rotationQuaternion ?: floatArrayOf(0f, 0f, 0f, 1f)
+            }
         }
 
-        // Pre-calculation for Velocity Check
         var outX = targetX; var outY = targetY; var outZ = targetZ
-        // Mapping (simplified for check, re-done fully below)
         val tempInput = floatArrayOf(targetX, targetY, targetZ)
         outX = tempInput[config.mapX] * config.scale; if (config.invX) outX *= -1f
         outY = tempInput[config.mapY] * config.scale; if (config.invY) outY *= -1f
@@ -441,81 +486,51 @@ class MainViewModel(
         var finalY = if (state.isPositionTracking) outY.coerceIn(config.minY, config.maxY) else 0f
         var finalZ = if (state.isPositionTracking) outZ.coerceIn(config.minZ, config.maxZ) else 0f
 
-        // --- VELOCITY CAP CHECK ---
-        if (lastSentTarget != null) {
+        if (isMaster && lastSentTarget != null) {
             val dx = finalX - lastSentTarget!!.tx()
             val dy = finalY - lastSentTarget!!.ty()
             val dz = finalZ - lastSentTarget!!.tz()
             val dist = sqrt(dx * dx + dy * dy + dz * dz)
 
             if (dist > VELOCITY_CAP_METERS) {
-                // VULNERABILITY FIX 2: Glitch Detection vs Safety Lockup
-                // Scenario A: Startup Glitch (< 10 frames)
                 if (framesProcessed < 10) {
-                    Log.w("MainViewModel", "Safety: Startup glitch detected (Jump ${dist}m). Re-latching...")
                     startRosPosition = currentRosPos.clone()
-                    targetX = robotHomePose[0]; targetY = robotHomePose[1]; targetZ = robotHomePose[2]
-
+                    targetX = homeX; targetY = homeY; targetZ = homeZ
                     val inputVector = floatArrayOf(targetX, targetY, targetZ)
                     outX = inputVector[config.mapX] * config.scale; if (config.invX) outX *= -1f
                     outY = inputVector[config.mapY] * config.scale; if (config.invY) outY *= -1f
                     outZ = inputVector[config.mapZ] * config.scale; if (config.invZ) outZ *= -1f
-
                     finalX = if (state.isPositionTracking) outX.coerceIn(config.minX, config.maxX) else 0f
                     finalY = if (state.isPositionTracking) outY.coerceIn(config.minY, config.maxY) else 0f
                     finalZ = if (state.isPositionTracking) outZ.coerceIn(config.minZ, config.maxZ) else 0f
-
-                    consecutiveVelocityViolations = 0 // Reset counter on glitch fix
-
+                    consecutiveVelocityViolations = 0
                 } else {
-                    // Scenario B: Runtime Velocity Violation
-                    // VULN 2 FIX: Deadlock Breaker
                     consecutiveVelocityViolations++
-
                     if (consecutiveVelocityViolations > 10) {
-                        // If we see 10+ consecutive violations (approx 300ms), we assume the user
-                        // has moved significantly and the lock is now fighting them.
-                        Log.w("MainViewModel", "Safety: Breaking Velocity Deadlock. Forcing update.")
                         consecutiveVelocityViolations = 0
-                        // Force update local history, but proceed to send this frame
-                        // We do NOT return here; we let the logic below run.
                     } else {
-                        // Standard Operation: Drop frame
-                        Log.w("MainViewModel", "Safety: Velocity cap triggered (Jumped ${dist}m). Frame dropped.")
                         return
                     }
                 }
             } else {
-                // Valid frame within velocity limits
                 consecutiveVelocityViolations = 0
             }
+        } else if (!isMaster) {
+            consecutiveVelocityViolations = 0
         }
 
-        framesProcessed++ // Increment frame counter
+        framesProcessed++
+        lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), targetRot)
+        val finalPose = Pose(floatArrayOf(finalX, finalY, finalZ), targetRot)
+        lastSentTarget = finalPose
 
-        if (state.isPositionTracking && isClutchedMoving) {
+        if (state.isPositionTracking && isMaster) {
             hapticManager.checkAndVibrateBoundaries(finalX, config.minX, config.maxX)
             hapticManager.checkAndVibrateBoundaries(finalY, config.minY, config.maxY)
             hapticManager.checkAndVibrateBoundaries(finalZ, config.minZ, config.maxZ)
         }
 
-        val relativeRotationAR = relativePose.rotationQuaternion
-        val arToRosRotationInverse = PoseUtils.inverse(arToRosRotation)
-        val tempRotation = PoseUtils.multiply(arToRosRotation, relativeRotationAR)
-        val finalRotation = PoseUtils.multiply(tempRotation, arToRosRotationInverse)
-        val targetRot = if (state.isOrientationTracking) finalRotation else floatArrayOf(0f, 0f, 0f, 1f)
-
-        if (isClutchedMoving) {
-            lastFrozenPose = Pose(floatArrayOf(targetX, targetY, targetZ), targetRot)
-        }
-
-        val finalPose = Pose(floatArrayOf(finalX, finalY, finalZ), targetRot)
-
-        // Update history for next Velocity check
-        lastSentTarget = finalPose
-
-        val shouldSend = !state.isDevMode
-
+        val shouldSend = !state.isDevMode && isMaster
         repository.sendAndLogPose(finalPose, timestampNs, shouldSend, state.gripperValue)
 
         val posStr = "Pos: %.2f, %.2f, %.2f".format(Locale.US, finalX, finalY, finalZ)
@@ -525,6 +540,7 @@ class MainViewModel(
 
     private fun handleConnectionChange(status: String) {
         val isConnected = status == "Connected"
+        if (isConnected) lastGripperSentValue = null
         val currentUi = _uiState.value
         _uiState.value = currentUi.copy(connectionStatus = status)
         if (currentUi.isDevMode) return
@@ -571,19 +587,14 @@ class MainViewModel(
     private suspend fun resetSystem() {
         repository.disconnect()
         repository.stopLogging()
-
-        originSetStartTime = null
-        steadyStartTime = null
-
-        // Critical State Reset protected by Mutex
         stateMutex.withLock {
             lastFrozenPose = null
-            startRosPosition = null // Reset Relative Control
-            lastSentTarget = null   // Reset velocity history
-            framesProcessed = 0     // FIX 2: Reset counter
-            consecutiveVelocityViolations = 0 // Reset Deadlock counter
+            startRosPosition = null
+            rotationOffset = null
+            lastSentTarget = null
+            framesProcessed = 0
+            consecutiveVelocityViolations = 0
         }
-
         if (_uiState.value.isDevMode) transitionTo(AppState.WAITING_FOR_STEADY)
         else {
             repository.reconnect()
@@ -593,13 +604,6 @@ class MainViewModel(
 
     private fun transitionTo(newState: AppState) {
         val isRecording = newState == AppState.OPERATING
-        if (newState == AppState.OPERATING) {
-            // Note: startRosPosition reset logic is handled inside handleOperatingMode
-            // when it detects null, but we generally want to be careful here.
-            // Since transitionTo is MainThread and handleOperatingMode is async Mutex,
-            // we rely on the flags.
-        }
-
         if (isRecording != _uiState.value.isRecording) {
             if (isRecording) repository.startLogging() else repository.stopLogging()
         }

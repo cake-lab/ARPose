@@ -48,7 +48,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
-// Explicit import for AppState from AppConfig.kt
 import com.harsh.arpose.AppState
 
 class MainActivity : AppCompatActivity() {
@@ -74,13 +73,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recordingIndicator: LinearLayout
     private lateinit var progressFillDrawable: LayerDrawable
 
-    // PiPER UI
-    private lateinit var piperControlsPanel: LinearLayout
+    // UNIFIED ROBOT CONTROLS (Formerly piperControlsPanel)
+    private lateinit var universalControlsPanel: LinearLayout
     private lateinit var togglePosition: ToggleButton
     private lateinit var toggleOrientation: ToggleButton
     private lateinit var gripperSeekbar: SeekBar
-    // NEW: Piper Preset Home Button
-    private lateinit var btnPiperHome: Button
+    private lateinit var btnUnifiedHome: Button
     private lateinit var clutchButton: Button
 
     // Mobile UI
@@ -104,8 +102,6 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var shouldScanQr = false
 
-    // VULNERABILITY FIX 1: AtomicBoolean for Thread-Safe Scanning Lock
-    // Prevents flooding the MLKit processor with frames faster than it can handle.
     private val isScanning = AtomicBoolean(false)
 
     private var scanRetryCount = 0
@@ -120,9 +116,24 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Mounted Recorder mode (adb extra `mode=mounted` or the persisted setting) runs in its own activity.
+        val mountedPrefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
+        val lc = com.harsh.arpose.mounted.LaunchConfig.resolve(
+            intent.getStringExtra("mode"), intent.getStringExtra("server"),
+            mountedPrefs.getBoolean(com.harsh.arpose.mounted.MountedActivity.PREF_MODE, false),
+            mountedPrefs.getString(com.harsh.arpose.mounted.MountedActivity.PREF_SERVER, null)
+        )
+        if (intent.getStringExtra("mode") != null) mountedPrefs.edit().putBoolean(com.harsh.arpose.mounted.MountedActivity.PREF_MODE, lc.mounted).apply()
+        if (intent.getStringExtra("mode") == "teleop") com.harsh.arpose.mounted.MountedActivity.instance?.finish()
+        if (lc.mounted) {
+            startActivity(Intent(this, com.harsh.arpose.mounted.MountedActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).apply {
+                intent.getStringExtra("server")?.let { putExtra("server", it) }
+            })
+            finish()
+            return
+        }
         setContentView(R.layout.activity_main)
 
-        // Factory handles HapticManager internally
         val factory = MainViewModelFactory(applicationContext)
         viewModel = ViewModelProvider(this, factory)[MainViewModel::class.java]
 
@@ -155,12 +166,12 @@ class MainActivity : AppCompatActivity() {
         packetLossSwitch = findViewById(R.id.switch_packet_loss)
         recordingIndicator = findViewById(R.id.recording_indicator)
 
-        piperControlsPanel = findViewById(R.id.piper_controls_panel)
+        // UI UNIFICATION: Reusing the existing Piper layout for OMX too
+        universalControlsPanel = findViewById(R.id.piper_controls_panel)
         togglePosition = findViewById(R.id.toggle_position)
         toggleOrientation = findViewById(R.id.toggle_orientation)
         gripperSeekbar = findViewById(R.id.gripper_seekbar)
-        // NEW: Bind the new Home button
-        btnPiperHome = findViewById(R.id.btn_piper_home)
+        btnUnifiedHome = findViewById(R.id.btn_piper_home) // Reused ID
         clutchButton = findViewById(R.id.clutch_button)
 
         mobileControlsPanel = findViewById(R.id.mobile_controls_panel)
@@ -172,7 +183,6 @@ class MainActivity : AppCompatActivity() {
         progressFillDrawable = originBox.background as LayerDrawable
 
         glSurfaceView.preserveEGLContextOnPause = true
-        glSurfaceView.setEGLContextClientVersion(3)
         glSurfaceView.setEGLContextClientVersion(3)
         glSurfaceView.setEGLConfigChooser(8, 8, 8, 8, 16, 0)
 
@@ -208,10 +218,9 @@ class MainActivity : AppCompatActivity() {
             viewModel.onResetClicked()
         }
 
-        // Long Press Reset to Send Home
+        // Long Press Reset to Send Home (Safe/Sustained)
         resetButton.setOnLongClickListener {
             viewModel.sendHomeCommand()
-            // Toast removed here to prevent double toast, handled in ViewModel
             true
         }
 
@@ -252,14 +261,10 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
 
-        // NEW: Listener for Piper Home Preset
-        btnPiperHome.setOnClickListener {
-            // Hardcoded Preset values:
-            // Position: [0.06, 0.0, 0.2]
-            // Rotation: [0, 0, 0, 1]
-            val presetPos = floatArrayOf(0.06f, 0f, 0.2f)
-            val presetRot = floatArrayOf(0f, 0f, 0f, 1f)
-            viewModel.sendPresetPose(presetPos, presetRot)
+        // NEW: Unified Home Button Logic
+        // Uses the sustained home command instead of the hardcoded preset
+        btnUnifiedHome.setOnClickListener {
+            viewModel.sendHomeCommand()
         }
 
         clutchButton.setOnTouchListener { v, event ->
@@ -289,19 +294,13 @@ class MainActivity : AppCompatActivity() {
             qrOverlayView.clear()
         }
 
-        // UX DEFECT FIX: Handle Back Press Logic
-        // Intercepts the back gesture to prevent accidental app closure during operation.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 val state = viewModel.uiState.value
                 if (state.appState == AppState.ROBOT_SELECTION) {
-                    // If on selection screen, allow normal exit (disable callback to let system handle it)
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
                 } else {
-                    // UX Defect Fix: Gracefully disconnect and return to selection screen.
-                    // This is cleaner than restarting the Activity via Intent.
-                    // The ViewModel state change will trigger updateUi to show the selection overlay.
                     viewModel.disconnect()
                 }
             }
@@ -316,7 +315,6 @@ class MainActivity : AppCompatActivity() {
         progressFillDrawable.findDrawableByLayerId(R.id.progress_fill).level = state.originProgress
         recordingIndicator.visibility = if (state.isRecording) View.VISIBLE else View.GONE
 
-        // Sync Switch State
         if (packetLossSwitch.isChecked != state.isPacketLossSimulated) {
             packetLossSwitch.isChecked = state.isPacketLossSimulated
         }
@@ -327,8 +325,8 @@ class MainActivity : AppCompatActivity() {
             settingsButton.visibility = View.VISIBLE
             resetButton.visibility = View.GONE
             devModeSwitch.visibility = View.GONE
-            packetLossSwitch.visibility = View.GONE // Hide here
-            piperControlsPanel.visibility = View.GONE
+            packetLossSwitch.visibility = View.GONE
+            universalControlsPanel.visibility = View.GONE
             mobileControlsPanel.visibility = View.GONE
             return
         } else {
@@ -336,10 +334,13 @@ class MainActivity : AppCompatActivity() {
             findViewById<View>(R.id.connection_status_group).visibility = View.VISIBLE
         }
 
-        if (state.appState == AppState.OPERATING && state.currentRobotLabel == "PIPER") {
-            piperControlsPanel.visibility = View.VISIBLE
+        // UNIFIED UI LOGIC:
+        // Show Unified Controls (Clutch/Gripper/Toggles) for both PIPER AND OMX
+        if (state.appState == AppState.OPERATING &&
+            (state.currentRobotLabel == "PIPER" || state.currentRobotLabel == "OMX")) {
+            universalControlsPanel.visibility = View.VISIBLE
         } else {
-            piperControlsPanel.visibility = View.GONE
+            universalControlsPanel.visibility = View.GONE
         }
 
         if (state.appState == AppState.OPERATING && state.currentRobotLabel == "MOBILE") {
@@ -408,12 +409,8 @@ class MainActivity : AppCompatActivity() {
         val camera = frame.camera
         currentCameraPose = camera.pose
 
-        // QR Scan Logic
-        // VULNERABILITY FIX 1: Apply Atomic Lock. If isScanning is true, skip this frame.
         if (shouldScanQr && !isScanning.get()) {
-            isScanning.set(true) // Acquire lock
-
-            // Define image variable outside to ensure scope visibility in catch
+            isScanning.set(true)
             var image: Image? = null
             try {
                 image = frame.acquireCameraImage()
@@ -421,17 +418,10 @@ class MainActivity : AppCompatActivity() {
 
                 barcodeScanner.process(inputImage)
                     .addOnSuccessListener { barcodes ->
-                        // PHASE 4 FIX / VULN 4 FIX: Context Leak Prevention
-                        // If activity is destroying, avoid touching UI elements or leaking context.
                         if (isDestroyed || isFinishing) {
                             image.close()
                             return@addOnSuccessListener
                         }
-
-                        val imgWidth = image.width.toFloat()
-                        val imgHeight = image.height.toFloat()
-
-                        // Close image immediately on success
                         image.close()
 
                         if (barcodes.isNotEmpty()) {
@@ -496,19 +486,16 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     .addOnFailureListener {
-                        // Close image immediately on failure
                         image.close()
                         shouldScanQr = false
                     }
                     .addOnCompleteListener {
-                        // CRITICAL FIX: Release lock after task completes (success or failure)
                         isScanning.set(false)
                     }
             } catch (e: Exception) {
-                // CRITICAL FIX: Ensure image is closed if setup fails (e.g. InputImage format exception)
                 image?.close()
                 shouldScanQr = false
-                isScanning.set(false) // Release lock if initial setup crashed
+                isScanning.set(false)
                 Log.e(TAG, "Scan Exception", e)
             }
         }
@@ -523,8 +510,6 @@ class MainActivity : AppCompatActivity() {
             arCoreRenderer.originAnchor = originAnchor
         }
 
-        // CRITICAL FIX: Stale Anchor Drift prevention
-        // Only pass anchor pose if it is actively tracking. If PAUSED/STOPPED, pass null to stop robot.
         val validAnchorPose = if (originAnchor?.trackingState == TrackingState.TRACKING) {
             originAnchor?.pose
         } else {

@@ -124,7 +124,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="horizontal"
-            android:layout_marginBottom="24dp">
+            android:layout_marginBottom="12dp">
 
             <TextView android:text="X:" android:textColor="#FFF" android:layout_marginEnd="4dp"
                 android:layout_width="wrap_content" android:layout_height="wrap_content"/>
@@ -143,6 +143,38 @@
             <EditText android:id="@+id/et_home_z" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
                 android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content"
                 android:text="0.0"/>
+        </LinearLayout>
+
+        <!-- NEW: HOME ORIENTATION SECTION -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Home Orientation (Quaternion)"
+            android:textColor="#AAAAAA"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp"/>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginBottom="24dp">
+
+            <EditText android:id="@+id/et_home_qx" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:hint="X: 0.0" android:textColorHint="#888"/>
+
+            <EditText android:id="@+id/et_home_qy" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:hint="Y: 0.0" android:textColorHint="#888"/>
+
+            <EditText android:id="@+id/et_home_qz" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:hint="Z: 0.0" android:textColorHint="#888"/>
+
+            <EditText android:id="@+id/et_home_qw" android:textColor="#FFF" android:inputType="numberDecimal|numberSigned"
+                android:layout_weight="1" android:layout_width="0dp" android:layout_height="wrap_content"
+                android:hint="W: 1.0" android:textColorHint="#888"/>
         </LinearLayout>
 
         <!-- CONTROL MAPPING -->
@@ -204,6 +236,32 @@
             <CheckBox android:id="@+id/cb_inv_z" android:text="Invert" android:textColor="#FFF" android:layout_weight="1"
                 android:layout_width="0dp" android:layout_height="wrap_content"/>
         </LinearLayout>
+
+        <!-- MOUNTED RECORDER -->
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Mounted Recorder"
+            android:textColor="#AAAAAA"
+            android:textStyle="bold"
+            android:layout_marginBottom="8dp"/>
+
+        <CheckBox
+            android:id="@+id/cb_mounted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Mounted mode (phone on the gripper, records under Orin control)"
+            android:textColor="#FFFFFF"/>
+
+        <EditText
+            android:id="@+id/et_mounted_server"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:hint="ws://orin-ip:8775/arpose"
+            android:inputType="textUri"
+            android:textColor="#FFFFFF"
+            android:textColorHint="#666666"
+            android:layout_marginBottom="24dp"/>
 
         <!-- SAVE BUTTON -->
         <Button
