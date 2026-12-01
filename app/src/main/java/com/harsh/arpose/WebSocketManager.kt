@@ -3,6 +3,7 @@ package com.harsh.arpose
 import android.content.Context
 import android.util.Log
 import androidx.preference.PreferenceManager
+import com.google.ar.core.Pose
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,23 +20,39 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.random.Random
+
+// NEW: Data class to hold the parsed state from the robot (The "Hot Potato")
+data class RemoteRobotState(
+    val pose: Pose,
+    val timestamp: Long,
+    val gripper: Float
+)
 
 class WebSocketManager(private val context: Context) {
 
     private val _connectionState = MutableStateFlow("Disconnected")
     val connectionState: StateFlow<String> = _connectionState.asStateFlow()
 
-    // NEW: SharedFlow to broadcast incoming messages (like ACKs) to Repositories/ViewModels
-    // We use extraBufferCapacity to ensure we don't block the socket thread if no one is collecting immediately.
+    // LEGACY: SharedFlow for generic messages (like ACKs)
+    // Preserves single-user flow by ensuring "ack":"HOME" messages still get through.
     private val _incomingMessages = MutableSharedFlow<String>(
         replay = 0,
         extraBufferCapacity = 64,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
     val incomingMessages: SharedFlow<String> = _incomingMessages.asSharedFlow()
+
+    // NEW: Dedicated Flow for Robot State Broadcasts
+    // Replay = 1 ensures the most recent state is always available for "Latch" logic.
+    private val _remoteRobotState = MutableSharedFlow<RemoteRobotState>(
+        replay = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val remoteRobotState: SharedFlow<RemoteRobotState> = _remoteRobotState.asSharedFlow()
 
     private var webSocket: WebSocket? = null
 
@@ -112,8 +129,6 @@ class WebSocketManager(private val context: Context) {
                 // Don't wait for heartbeat timeout; inform UI immediately.
                 if (_connectionState.value == "Connected") {
                     _connectionState.value = "Connection Failed"
-                    // Optional: Auto-trigger reconnect?
-                    // reconnect()
                 }
                 return false
             }
@@ -141,10 +156,51 @@ class WebSocketManager(private val context: Context) {
                     _connectionState.value = "Connected"
                 }
 
-                // NEW: Handle incoming messages
+                // NEW: Handle parsing and routing of incoming messages
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     socketScope.launch {
-                        _incomingMessages.emit(text)
+                        try {
+                            // Robust Parsing: Attempt to parse as JSON first
+                            // If it fails or isn't "robot_state", fallback to generic message.
+                            val json = JSONObject(text)
+
+                            if (json.optString("type") == "robot_state") {
+                                // 1. Extract Fields
+                                val timestamp = json.optLong("timestamp", System.currentTimeMillis())
+                                val gripper = json.optDouble("gripper", 0.0).toFloat()
+
+                                val posJson = json.optJSONObject("position")
+                                val rotJson = json.optJSONObject("orientation")
+
+                                if (posJson != null && rotJson != null) {
+                                    val tx = posJson.optDouble("x", 0.0).toFloat()
+                                    val ty = posJson.optDouble("y", 0.0).toFloat()
+                                    val tz = posJson.optDouble("z", 0.0).toFloat()
+
+                                    val qx = rotJson.optDouble("x", 0.0).toFloat()
+                                    val qy = rotJson.optDouble("y", 0.0).toFloat()
+                                    val qz = rotJson.optDouble("z", 0.0).toFloat()
+                                    val qw = rotJson.optDouble("w", 1.0).toFloat()
+
+                                    // 2. Construct Pose
+                                    val pose = Pose(
+                                        floatArrayOf(tx, ty, tz),
+                                        floatArrayOf(qx, qy, qz, qw)
+                                    )
+
+                                    // 3. Emit to Hot Potato Flow
+                                    _remoteRobotState.emit(RemoteRobotState(pose, timestamp, gripper))
+                                }
+                            } else {
+                                // Not a robot state (e.g., "ack": "HOME") - Pass to legacy flow
+                                _incomingMessages.emit(text)
+                            }
+
+                        } catch (e: Exception) {
+                            // If JSON parsing fails, it might be a raw string message or malformed.
+                            // Pass it to legacy flow to be safe (Baseline Preservation).
+                            _incomingMessages.emit(text)
+                        }
                     }
                 }
 
