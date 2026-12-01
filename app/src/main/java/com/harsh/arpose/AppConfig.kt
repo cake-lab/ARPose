@@ -116,6 +116,16 @@ object AppConfig {
     }
 
     // --- Logic to get Config for a specific Mode (Saved vs Default) ---
+    // Home X/Y/Z: per-robot key first, then the single pre-v4 key (so an upgrade keeps the user's saved home), then default.
+    private fun homeCoord(prefs: android.content.SharedPreferences, baseKey: String, mode: RobotMode, default: Float): Float {
+        val modeKey = getModeKey(baseKey, mode)
+        return when {
+            prefs.contains(modeKey) -> safeGetFloat(prefs, modeKey, default)
+            prefs.contains(baseKey) -> safeGetFloat(prefs, baseKey, default)
+            else -> default
+        }
+    }
+
     fun getSavedRobotConfig(context: Context, mode: RobotMode): RobotConfig {
         val prefs = PreferenceManager.getDefaultSharedPreferences(context)
         val defaults = when(mode) {
@@ -131,9 +141,9 @@ object AppConfig {
             maxY = safeGetFloat(prefs, getModeKey(KEY_LIM_Y_MAX, mode), defaults.maxY),
             minZ = safeGetFloat(prefs, getModeKey(KEY_LIM_Z_MIN, mode), defaults.minZ),
             maxZ = safeGetFloat(prefs, getModeKey(KEY_LIM_Z_MAX, mode), defaults.maxZ),
-            homeX = safeGetFloat(prefs, getModeKey(KEY_HOME_X, mode), defaults.homeX),
-            homeY = safeGetFloat(prefs, getModeKey(KEY_HOME_Y, mode), defaults.homeY),
-            homeZ = safeGetFloat(prefs, getModeKey(KEY_HOME_Z, mode), defaults.homeZ),
+            homeX = homeCoord(prefs, KEY_HOME_X, mode, defaults.homeX),
+            homeY = homeCoord(prefs, KEY_HOME_Y, mode, defaults.homeY),
+            homeZ = homeCoord(prefs, KEY_HOME_Z, mode, defaults.homeZ),
             homeQx = safeGetFloat(prefs, getModeKey(KEY_HOME_QX, mode), defaults.homeQx),
             homeQy = safeGetFloat(prefs, getModeKey(KEY_HOME_QY, mode), defaults.homeQy),
             homeQz = safeGetFloat(prefs, getModeKey(KEY_HOME_QZ, mode), defaults.homeQz),
@@ -188,9 +198,9 @@ object AppConfig {
             maxZ = safeGetFloat(prefs, getModeKey(KEY_LIM_Z_MAX, mode), defaults.maxZ),
 
             // Load Robot-Specific Home Pose
-            homeX = safeGetFloat(prefs, getModeKey(KEY_HOME_X, mode), defaults.homeX),
-            homeY = safeGetFloat(prefs, getModeKey(KEY_HOME_Y, mode), defaults.homeY),
-            homeZ = safeGetFloat(prefs, getModeKey(KEY_HOME_Z, mode), defaults.homeZ),
+            homeX = homeCoord(prefs, KEY_HOME_X, mode, defaults.homeX),
+            homeY = homeCoord(prefs, KEY_HOME_Y, mode, defaults.homeY),
+            homeZ = homeCoord(prefs, KEY_HOME_Z, mode, defaults.homeZ),
 
             // Load Robot-Specific Orientation
             homeQx = safeGetFloat(prefs, getModeKey(KEY_HOME_QX, mode), defaults.homeQx),

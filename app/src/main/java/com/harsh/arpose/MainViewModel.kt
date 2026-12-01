@@ -156,6 +156,7 @@ class MainViewModel(
         // Note: Individual Limits Saving removed from here as SettingsActivity handles it per mode.
         // We just save the mode and reload.
         editor.apply()
+        latestRemoteState = null // never seed targets from the previous robot's pose
 
         refreshConfig()
 
@@ -540,7 +541,7 @@ class MainViewModel(
 
     private fun handleConnectionChange(status: String) {
         val isConnected = status == "Connected"
-        if (isConnected) lastGripperSentValue = null
+        if (isConnected) lastGripperSentValue = null else latestRemoteState = null
         val currentUi = _uiState.value
         _uiState.value = currentUi.copy(connectionStatus = status)
         if (currentUi.isDevMode) return

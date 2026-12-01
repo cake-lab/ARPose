@@ -158,7 +158,6 @@ class WebSocketManager(private val context: Context) {
 
                 // NEW: Handle parsing and routing of incoming messages
                 override fun onMessage(webSocket: WebSocket, text: String) {
-                    socketScope.launch {
                         try {
                             // Robust Parsing: Attempt to parse as JSON first
                             // If it fails or isn't "robot_state", fallback to generic message.
@@ -189,29 +188,30 @@ class WebSocketManager(private val context: Context) {
                                     )
 
                                     // 3. Emit to Hot Potato Flow
-                                    _remoteRobotState.emit(RemoteRobotState(pose, timestamp, gripper))
+                                    _remoteRobotState.tryEmit(RemoteRobotState(pose, timestamp, gripper))
                                 }
                             } else {
                                 // Not a robot state (e.g., "ack": "HOME") - Pass to legacy flow
-                                _incomingMessages.emit(text)
+                                _incomingMessages.tryEmit(text)
                             }
 
                         } catch (e: Exception) {
                             // If JSON parsing fails, it might be a raw string message or malformed.
                             // Pass it to legacy flow to be safe (Baseline Preservation).
-                            _incomingMessages.emit(text)
+                            _incomingMessages.tryEmit(text)
                         }
-                    }
                 }
 
                 override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                     isConnecting.set(false)
+                    _remoteRobotState.resetReplayCache()
                     _connectionState.value = "Disconnected"
                 }
 
                 override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                     isConnecting.set(false)
                     Log.e("WebSocketManager", "Connection failed: ${t.message}")
+                    _remoteRobotState.resetReplayCache()
                     _connectionState.value = "Connection Failed"
                 }
 
